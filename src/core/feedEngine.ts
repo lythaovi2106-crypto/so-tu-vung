@@ -1,4 +1,3 @@
-
 import { FSRS } from './fsrs';
 import { isLexical } from './sampleData';
 import {
@@ -101,7 +100,8 @@ function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
 
   return () => {
-    a |= 0x6d2b79f5;
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
 
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -130,9 +130,7 @@ interface FuzzyEntry {
 
 class FeedEngineState {
   sessionId = `sess_${Date.now().toString(36)}`;
-
   sessionSeed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
-
   private prng = mulberry32(this.sessionSeed);
 
   sessionReviewed = 0;
@@ -180,7 +178,6 @@ class FeedEngineState {
     this.recentWordIds = [];
     this.recentTypes = [];
 
-    // Preserve review count, fuzzy queue, ratings and FSRS state.
     this.emit();
   }
 
@@ -210,14 +207,7 @@ class FeedEngineState {
     const w = S.words.get(wordId);
     if (!w) return null;
 
-    // Rating 3 (Good).
-    w.srs = FSRS.schedule(
-      w.srs,
-      3,
-      now(),
-      S.profile.settings.retention,
-    );
-
+    w.srs = FSRS.schedule(w.srs, 3, now(), S.profile.settings.retention);
     persistWord(w);
     addLog('r', 1);
     addLog('c', 1);
@@ -226,7 +216,6 @@ class FeedEngineState {
 
     this.fuzzyQueue.delete(wordId);
     this.sessionReviewed++;
-
     this.emit();
 
     return w;
@@ -242,14 +231,7 @@ class FeedEngineState {
     const w = S.words.get(wordId);
     if (!w) return null;
 
-    // Rating 1 (Again).
-    w.srs = FSRS.schedule(
-      w.srs,
-      1,
-      now(),
-      S.profile.settings.retention,
-    );
-
+    w.srs = FSRS.schedule(w.srs, 1, now(), S.profile.settings.retention);
     persistWord(w);
     addLog('r', 1);
 
@@ -261,7 +243,6 @@ class FeedEngineState {
     });
 
     this.sessionReviewed++;
-
     this.emit();
 
     return w;
@@ -282,7 +263,6 @@ export function tokenizeInlineTargets(
   targetWords: WordItem[],
 ): InlineToken[] {
   const src = String(text || '');
-
   const validTargets = targetWords.filter(
     w => w && w.word && w.word.trim().length > 1,
   );
@@ -292,7 +272,6 @@ export function tokenizeInlineTargets(
   }
 
   const counts = new Map<string, number>();
-
   const matches: {
     start: number;
     end: number;
@@ -303,11 +282,9 @@ export function tokenizeInlineTargets(
   for (const w of validTargets) {
     const term = w.type === 'phrase' ? phraseCore(w) : w.word;
     const re = termRegex([term]);
-
     if (!re) continue;
 
     let m: RegExpExecArray | null;
-
     while ((m = re.exec(src)) !== null) {
       const start = m.index + m[1].length;
       const matchedText = m[2];
@@ -316,21 +293,13 @@ export function tokenizeInlineTargets(
       const overlaps = matches.some(
         x => !(end <= x.start || start >= x.end),
       );
-
       if (overlaps) continue;
 
       const used = counts.get(w.id) || 0;
-
       if (used >= 2) break;
 
       counts.set(w.id, used + 1);
-
-      matches.push({
-        start,
-        end,
-        text: matchedText,
-        word: w,
-      });
+      matches.push({ start, end, text: matchedText, word: w });
     }
   }
 
@@ -345,23 +314,14 @@ export function tokenizeInlineTargets(
 
   for (const m of matches) {
     if (m.start > cursor) {
-      tokens.push({
-        text: src.slice(cursor, m.start),
-      });
+      tokens.push({ text: src.slice(cursor, m.start) });
     }
-
-    tokens.push({
-      text: m.text,
-      word: m.word,
-    });
-
+    tokens.push({ text: m.text, word: m.word });
     cursor = m.end;
   }
 
   if (cursor < src.length) {
-    tokens.push({
-      text: src.slice(cursor),
-    });
+    tokens.push({ text: src.slice(cursor) });
   }
 
   return tokens;
@@ -401,7 +361,6 @@ export function containsTargetTerm(text: string, w: WordItem): boolean {
   if (!clean || !term) return false;
 
   const re = termRegex([term]);
-
   if (re && re.test(clean)) return true;
 
   return norm(clean).includes(norm(term));
@@ -423,37 +382,25 @@ export function collectWordExamplePairs(
     if (requireTranslation && !cleanVi) return;
 
     const key = norm(cleanEn);
-
     if (!key || seen.has(key)) return;
 
     seen.add(key);
-    out.push({
-      en: cleanEn,
-      vi: cleanVi,
-    });
+    out.push({ en: cleanEn, vi: cleanVi });
   };
 
-  if (w.example) {
-    push(w.example, w.example_vi);
-  }
+  if (w.example) push(w.example, w.example_vi);
 
   (w.senses || []).forEach(s => {
-    if (s.example) {
-      push(s.example, s.example_vi);
-    }
+    if (s.example) push(s.example, s.example_vi);
   });
 
   (w.examples || []).forEach(ex => {
-    if (ex.en) {
-      push(ex.en, ex.vi);
-    }
+    if (ex.en) push(ex.en, ex.vi);
   });
 
   if (!requireTranslation) {
     (w.grammar || []).forEach(g => {
-      if (g.example) {
-        push(g.example, '');
-      }
+      if (g.example) push(g.example, '');
     });
   }
 
@@ -469,11 +416,9 @@ function getClozeCandidates(
   parts: [string, string, string];
 }[] {
   const term = wordTerm(w);
-
   if (!term) return [];
 
   const pairs = collectWordExamplePairs(w, requireTranslation);
-
   const out: {
     en: string;
     vi: string;
@@ -482,13 +427,8 @@ function getClozeCandidates(
 
   for (const p of pairs) {
     const sp = clozeSplit(p.en, term);
-
     if (sp && (sp[0].trim() || sp[2].trim())) {
-      out.push({
-        en: p.en,
-        vi: p.vi,
-        parts: sp,
-      });
+      out.push({ en: p.en, vi: p.vi, parts: sp });
     }
   }
 
@@ -497,7 +437,6 @@ function getClozeCandidates(
 
 function getValidCollocations(w: WordItem) {
   const seen = new Set<string>();
-
   const out: {
     en: string;
     vi: string;
@@ -514,11 +453,9 @@ function getValidCollocations(w: WordItem) {
     if (!containsTargetTerm(en, w)) continue;
 
     const key = norm(en);
-
     if (!key || seen.has(key)) continue;
 
     seen.add(key);
-
     out.push({
       en,
       vi,
@@ -539,12 +476,7 @@ function getValidMistakes(w: WordItem) {
     const right = String(m.right || '').trim();
     const why = String(m.why || '').trim();
 
-    return Boolean(
-      wrong &&
-      right &&
-      why &&
-      norm(wrong) !== norm(right),
-    );
+    return Boolean(wrong && right && why && norm(wrong) !== norm(right));
   });
 }
 
@@ -578,23 +510,11 @@ function getValidComparisonData(w: WordItem) {
     .filter(Boolean)
     .slice(0, 3);
 
-  return {
-    synonyms,
-    antonyms,
-    family,
-    synonymSentences,
-  };
+  return { synonyms, antonyms, family, synonymSentences };
 }
 
 /* ================= Quiz Validation Helpers ================= */
 
-/**
- * Tạo quiz gồm đúng 3 lựa chọn:
- * - 1 đáp án đúng.
- * - 2 đáp án nhiễu có dữ liệu thật.
- * - Không có lựa chọn trùng nhau.
- * - Không sử dụng đáp án giả hoặc placeholder.
- */
 function buildQuizOptions(
   correctAnswer: string,
   distractors: string[],
@@ -624,44 +544,31 @@ function buildQuizOptions(
 
   return seededShuffle(
     [
-      {
-        label: correct,
-        isCorrect: true,
-      },
-      ...validDistractors.map(label => ({
-        label,
-        isCorrect: false,
-      })),
+      { label: correct, isCorrect: true },
+      ...validDistractors.map(label => ({ label, isCorrect: false })),
     ],
     rng,
   );
 }
 
-/**
- * Kiểm tra quiz lấy từ ContextPack.
- * Nếu dữ liệu AI không hợp lệ, không hiển thị quiz lỗi.
- */
 function validateContextQuiz(q: {
   q?: string;
   options?: string[];
   answer?: string;
   explain?: string;
-}): {
-  q: string;
-  options: FeedChoiceOption[];
-  answer: string;
-  explain: string;
-} | undefined {
+}):
+  | {
+      q: string;
+      options: FeedChoiceOption[];
+      answer: string;
+      explain: string;
+    }
+  | undefined {
   const question = String(q.q || '').trim();
   const answer = String(q.answer || '').trim();
   const answerNorm = norm(answer);
 
-  if (
-    !question ||
-    !answer ||
-    !answerNorm ||
-    !Array.isArray(q.options)
-  ) {
+  if (!question || !answer || !answerNorm || !Array.isArray(q.options)) {
     return undefined;
   }
 
@@ -675,17 +582,13 @@ function validateContextQuiz(q: {
     if (!label || !key || seen.has(key)) continue;
 
     seen.add(key);
-
     options.push({
       label,
       isCorrect: key === answerNorm,
     });
   }
 
-  const correctCount = options.filter(
-    option => option.isCorrect,
-  ).length;
-
+  const correctCount = options.filter(option => option.isCorrect).length;
   if (options.length !== 3 || correctCount !== 1) {
     return undefined;
   }
@@ -700,11 +603,6 @@ function validateContextQuiz(q: {
 
 /* ================= Real-DB Distractor Picker ================= */
 
-/**
- * Chỉ lấy từ gây nhiễu từ dữ liệu từ vựng thực tế.
- * Ưu tiên cùng nhóm từ loại.
- * Không tự tạo từ hoặc nghĩa giả.
- */
 export function pickRealDistractors(
   w: WordItem,
   n: number,
@@ -714,14 +612,8 @@ export function pickRealDistractors(
 ): string[] {
   if (n <= 0) return [];
 
-  const targetPos = posGroup(
-    w.pos || (w.type === 'phrase' ? 'phr' : ''),
-  );
-
-  const targetVal = field === 'vi'
-    ? shortVi(w)
-    : wordTerm(w);
-
+  const targetPos = posGroup(w.pos || (w.type === 'phrase' ? 'phr' : ''));
+  const targetVal = field === 'vi' ? shortVi(w) : wordTerm(w);
   const targetNorm = norm(targetVal);
 
   if (!targetNorm) return [];
@@ -736,10 +628,7 @@ export function pickRealDistractors(
   const allLexical = [...S.words.values()].filter(
     x => x.id !== w.id && isLexical(x),
   );
-
-  const poolLexical = pool.filter(
-    x => x.id !== w.id && isLexical(x),
-  );
+  const poolLexical = pool.filter(x => x.id !== w.id && isLexical(x));
 
   const seenCandidates = new Set<string>();
   const combined: WordItem[] = [];
@@ -753,14 +642,9 @@ export function pickRealDistractors(
 
   const samePos = targetPos
     ? combined.filter(
-        x =>
-          posGroup(
-            x.pos || (x.type === 'phrase' ? 'phr' : ''),
-          ) === targetPos,
+        x => posGroup(x.pos || (x.type === 'phrase' ? 'phr' : '')) === targetPos,
       )
-    : combined.filter(
-        x => (x.type || 'word') === (w.type || 'word'),
-      );
+    : combined.filter(x => (x.type || 'word') === (w.type || 'word'));
 
   const out: string[] = [];
   const usedNorms = new Set<string>();
@@ -769,19 +653,11 @@ export function pickRealDistractors(
     const shuffled = seededShuffle(list, rng);
 
     for (const x of shuffled) {
-      const val = field === 'vi'
-        ? shortVi(x)
-        : wordTerm(x);
-
+      const val = field === 'vi' ? shortVi(x) : wordTerm(x);
       const cleanVal = String(val || '').trim();
       const nv = norm(cleanVal);
 
-      if (
-        !cleanVal ||
-        !nv ||
-        forbiddenNorms.has(nv) ||
-        usedNorms.has(nv)
-      ) {
+      if (!cleanVal || !nv || forbiddenNorms.has(nv) || usedNorms.has(nv)) {
         continue;
       }
 
@@ -806,7 +682,6 @@ export function pickRealDistractors(
     const sameType = combined.filter(
       x => (x.type || 'word') === (w.type || 'word'),
     );
-
     tryPickFrom(sameType);
   }
 
@@ -816,10 +691,7 @@ export function pickRealDistractors(
 /* ================= Speech Support ================= */
 
 function hasSpeechSupport(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window
-  );
+  return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
 /* ================= Format Eligibility Validator ================= */
@@ -829,12 +701,7 @@ export function isWordValidForFormat(
   format: FeedPostType,
   pool: WordItem[],
 ): boolean {
-  if (
-    !w ||
-    !w.id ||
-    !String(w.word || '').trim() ||
-    !isLexical(w)
-  ) {
+  if (!w || !w.id || !String(w.word || '').trim() || !isLexical(w)) {
     return false;
   }
 
@@ -842,38 +709,26 @@ export function isWordValidForFormat(
 
   switch (format) {
     case 'discovery': {
-      if (!meaning) return false;
-
-      const examples = collectWordExamplePairs(w, false);
-
-      return (
-        examples.length > 0 ||
-        Boolean(String(w.def_en || '').trim())
-      );
+      return Boolean(meaning);
     }
 
     case 'guess_meaning': {
       if (!meaning) return false;
-
-      return (
-        pickRealDistractors(w, 2, 'vi', pool).length >= 2
-      );
+      return pickRealDistractors(w, 2, 'vi', pool).length >= 2;
     }
 
     case 'social_poll': {
       if (!meaning) return false;
-
-      if (getClozeCandidates(w, true).length === 0) {
-        return false;
-      }
-
-      return (
-        pickRealDistractors(w, 2, 'word', pool).length >= 2
-      );
+      if (getClozeCandidates(w, true).length === 0) return false;
+      return pickRealDistractors(w, 2, 'word', pool).length >= 2;
     }
 
     case 'micro_context': {
-      return collectWordExamplePairs(w, true).length > 0;
+      return (
+        Boolean(w.contextPack?.text) ||
+        collectWordExamplePairs(w, false).length > 0 ||
+        Boolean(meaning)
+      );
     }
 
     case 'collocation': {
@@ -882,27 +737,17 @@ export function isWordValidForFormat(
 
     case 'comparison': {
       if (!meaning) return false;
-
       const cmp = getValidComparisonData(w);
-
-      return (
-        cmp.synonyms.length +
-        cmp.antonyms.length +
-        cmp.family.length >= 1
-      );
+      return cmp.synonyms.length + cmp.antonyms.length + cmp.family.length >= 1;
     }
 
     case 'listening': {
       if (!hasSpeechSupport() || !meaning) return false;
-
-      return (
-        pickRealDistractors(w, 2, 'word', pool).length >= 2
-      );
+      return pickRealDistractors(w, 2, 'word', pool).length >= 2;
     }
 
     case 'fill_blank': {
       if (!meaning) return false;
-
       return getClozeCandidates(w, true).length > 0;
     }
 
@@ -926,13 +771,9 @@ export function getValidFormatsForWord(
   const out: FeedPostType[] = [];
 
   for (const fmt of allowedByNav) {
-    if (
-      filter === 'quiz' &&
-      !QUIZ_POST_TYPES.has(fmt)
-    ) {
+    if (filter === 'quiz' && !QUIZ_POST_TYPES.has(fmt)) {
       continue;
     }
-
     if (isWordValidForFormat(w, fmt, pool)) {
       out.push(fmt);
     }
@@ -980,23 +821,14 @@ export function buildFeedPostForType(
   const meaning = shortVi(w);
 
   switch (type) {
-    /* ---------- Discovery ---------- */
-
     case 'discovery': {
       const pairs = collectWordExamplePairs(w, false);
-
       const chosenEx = pairs.length
         ? pairs[Math.floor(rng() * pairs.length)]
         : undefined;
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          false,
-          chosenEx?.en,
-        ),
+        ...buildBasePost(postId, type, w, false, chosenEx?.en),
         discovery: {
           word: w.word,
           ipa: w.ipa || '',
@@ -1004,45 +836,23 @@ export function buildFeedPostForType(
           pos: w.pos || '',
           cefr: w.cefr || '',
           vi: w.vi || meaning,
-          defEn: w.def_en
-            ? String(w.def_en).trim()
-            : undefined,
+          defEn: w.def_en ? String(w.def_en).trim() : undefined,
           example: chosenEx?.en,
           exampleVi: chosenEx?.vi || undefined,
         },
       };
     }
 
-    /* ---------- Guess Meaning ---------- */
-
     case 'guess_meaning': {
-      const wrongs = pickRealDistractors(
-        w,
-        2,
-        'vi',
-        pool,
-        rng,
-      );
-
-      const options = buildQuizOptions(
-        meaning,
-        wrongs,
-        rng,
-      );
-
+      const wrongs = pickRealDistractors(w, 2, 'vi', pool, rng);
+      const options = buildQuizOptions(meaning, wrongs, rng);
       if (!options) return null;
 
       const pairs = collectWordExamplePairs(w, false);
       const ex = pairs[0];
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          false,
-          ex?.en,
-        ),
+        ...buildBasePost(postId, type, w, false, ex?.en),
         guessMeaning: {
           word: w.word,
           ipa: w.ipa || '',
@@ -1056,43 +866,19 @@ export function buildFeedPostForType(
       };
     }
 
-    /* ---------- Social Poll ---------- */
-
     case 'social_poll': {
       const clozes = getClozeCandidates(w, true);
-
       if (!clozes.length) return null;
 
-      const chosen = clozes[
-        Math.floor(rng() * clozes.length)
-      ];
-
+      const chosen = clozes[Math.floor(rng() * clozes.length)];
       const [before, expectedWord, after] = chosen.parts;
 
-      const wrongs = pickRealDistractors(
-        w,
-        2,
-        'word',
-        pool,
-        rng,
-      );
-
-      const options = buildQuizOptions(
-        expectedWord,
-        wrongs,
-        rng,
-      );
-
+      const wrongs = pickRealDistractors(w, 2, 'word', pool, rng);
+      const options = buildQuizOptions(expectedWord, wrongs, rng);
       if (!options) return null;
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          true,
-          chosen.en,
-        ),
+        ...buildBasePost(postId, type, w, true, chosen.en),
         socialPoll: {
           before,
           after,
@@ -1103,8 +889,6 @@ export function buildFeedPostForType(
         },
       };
     }
-
-    /* ---------- Micro Context ---------- */
 
     case 'micro_context': {
       const cp = w.contextPack;
@@ -1120,34 +904,15 @@ export function buildFeedPostForType(
         ? `${w.grammar[0].pattern || ''}: ${w.grammar[0].vi || ''}`
         : undefined;
 
-      /*
-       * Ưu tiên ContextPack đã có.
-       * Quiz chỉ hiển thị khi dữ liệu hợp lệ.
-       */
-      if (
-        cp &&
-        cp.text &&
-        cp.questions &&
-        cp.questions.length > 0
-      ) {
-        const q0 = cp.questions[0];
-
+      if (cp && cp.text) {
+        const q0 = cp.questions?.[0];
         const splitSentences = cp.text
           .split(/(?<=[.!?])\s+/)
           .filter(Boolean);
-
-        const validQuiz = q0
-          ? validateContextQuiz(q0)
-          : undefined;
+        const validQuiz = q0 ? validateContextQuiz(q0) : undefined;
 
         return {
-          ...buildBasePost(
-            postId,
-            type,
-            w,
-            false,
-            cp.text,
-          ),
+          ...buildBasePost(postId, type, w, false, cp.text),
           microContext: {
             word: w.word,
             ipa,
@@ -1158,9 +923,7 @@ export function buildFeedPostForType(
             text: cp.text,
             textVi: cp.vi || meaning,
             sentences:
-              splitSentences.length >= 2
-                ? splitSentences
-                : [cp.text],
+              splitSentences.length >= 2 ? splitSentences : [cp.text],
             source: 'ai',
             variantIdx: 1,
             targetTerm: term,
@@ -1171,51 +934,23 @@ export function buildFeedPostForType(
         };
       }
 
-      /*
-       * Fallback: tạo ngữ cảnh từ ví dụ thật trong WordItem.
-       */
-      const pairs = collectWordExamplePairs(w, true);
-
-      if (!pairs.length) return null;
-
+      const pairs = collectWordExamplePairs(w, false);
       const selectedPairs = pairs.slice(0, 3);
+      const fallbackEn = `In everyday communication, people often use "${term}" when expressing ideas related to ${meaning}.`;
+      const combinedEn = selectedPairs.length
+        ? selectedPairs.map(p => p.en).join(' ')
+        : fallbackEn;
+      const combinedVi =
+        selectedPairs
+          .map(p => p.vi)
+          .filter(Boolean)
+          .join(' ') || meaning;
 
-      const combinedEn = selectedPairs
-        .map(p => p.en)
-        .join(' ');
-
-      const combinedVi = selectedPairs
-        .map(p => p.vi)
-        .filter(Boolean)
-        .join(' ');
-
-      /*
-       * Không sử dụng đáp án giả.
-       * Nếu không đủ distractor, bài đọc vẫn hiển thị
-       * nhưng không có quiz.
-       */
-      const wrongs = pickRealDistractors(
-        w,
-        2,
-        'vi',
-        pool,
-        rng,
-      );
-
-      const quizOptions = buildQuizOptions(
-        meaning,
-        wrongs,
-        rng,
-      );
+      const wrongs = pickRealDistractors(w, 2, 'vi', pool, rng);
+      const quizOptions = buildQuizOptions(meaning, wrongs, rng);
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          false,
-          combinedEn,
-        ),
+        ...buildBasePost(postId, type, w, false, combinedEn),
         microContext: {
           word: w.word,
           ipa,
@@ -1225,7 +960,9 @@ export function buildFeedPostForType(
           vi: combinedVi || meaning,
           text: combinedEn,
           textVi: combinedVi || meaning,
-          sentences: selectedPairs.map(p => p.en),
+          sentences: selectedPairs.length
+            ? selectedPairs.map(p => p.en)
+            : [fallbackEn],
           source: 'card',
           variantIdx: 0,
           targetTerm: term,
@@ -1243,38 +980,23 @@ export function buildFeedPostForType(
       };
     }
 
-    /* ---------- Collocation ---------- */
-
     case 'collocation': {
       const rows = getValidCollocations(w);
-
       if (!rows.length) return null;
 
       const ex = collectWordExamplePairs(w, false)[0];
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          false,
-          ex?.en,
-        ),
-        collocation: {
-          rows,
-        },
+        ...buildBasePost(postId, type, w, false, ex?.en),
+        collocation: { rows },
       };
     }
 
-    /* ---------- Comparison ---------- */
-
     case 'comparison': {
       const cmp = getValidComparisonData(w);
-
       if (
-        cmp.synonyms.length +
-        cmp.antonyms.length +
-        cmp.family.length === 0
+        cmp.synonyms.length + cmp.antonyms.length + cmp.family.length ===
+        0
       ) {
         return null;
       }
@@ -1282,57 +1004,27 @@ export function buildFeedPostForType(
       const ex = collectWordExamplePairs(w, false)[0];
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          false,
-          ex?.en,
-        ),
+        ...buildBasePost(postId, type, w, false, ex?.en),
         comparison: {
           word: w.word,
           pos: w.pos || '',
           vi: w.vi || meaning,
-          defEn: w.def_en
-            ? String(w.def_en).trim()
-            : undefined,
-          register: w.register
-            ? String(w.register).trim()
-            : undefined,
+          defEn: w.def_en ? String(w.def_en).trim() : undefined,
+          register: w.register ? String(w.register).trim() : undefined,
           ...cmp,
         },
       };
     }
 
-    /* ---------- Listening ---------- */
-
     case 'listening': {
-      const wrongs = pickRealDistractors(
-        w,
-        2,
-        'word',
-        pool,
-        rng,
-      );
-
-      const options = buildQuizOptions(
-        term,
-        wrongs,
-        rng,
-      );
-
+      const wrongs = pickRealDistractors(w, 2, 'word', pool, rng);
+      const options = buildQuizOptions(term, wrongs, rng);
       if (!options) return null;
 
       const ex = collectWordExamplePairs(w, false)[0];
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          true,
-          ex?.en,
-        ),
+        ...buildBasePost(postId, type, w, true, ex?.en),
         listening: {
           promptText: term,
           targetWord: w.word,
@@ -1346,42 +1038,25 @@ export function buildFeedPostForType(
       };
     }
 
-    /* ---------- Fill Blank ---------- */
-
     case 'fill_blank': {
       const clozes = getClozeCandidates(w, true);
-
       if (!clozes.length) return null;
 
-      const chosen = clozes[
-        Math.floor(rng() * clozes.length)
-      ];
-
+      const chosen = clozes[Math.floor(rng() * clozes.length)];
       const [before, expectedWord, after] = chosen.parts;
-
       const acceptedAnswers = [
-        ...new Set(
-          [expectedWord, term, w.word].filter(Boolean),
-        ),
+        ...new Set([expectedWord, term, w.word].filter(Boolean)),
       ];
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          true,
-          chosen.en,
-        ),
+        ...buildBasePost(postId, type, w, true, chosen.en),
         fillBlank: {
           before,
           after,
           expectedWord,
           acceptedAnswers,
           hintPos: w.pos || '',
-          hintFirstLetter: expectedWord
-            .slice(0, 1)
-            .toLowerCase(),
+          hintFirstLetter: expectedWord.slice(0, 1).toLowerCase(),
           hintMeaning: meaning,
           sentenceVi: chosen.vi,
           explain: `Từ cần điền là “${expectedWord}” (${w.vi || meaning}).`,
@@ -1389,27 +1064,15 @@ export function buildFeedPostForType(
       };
     }
 
-    /* ---------- Common Mistakes ---------- */
-
     case 'common_mistakes': {
       const mistakes = getValidMistakes(w);
-
       if (!mistakes.length) return null;
 
-      const chosen = mistakes[
-        Math.floor(rng() * mistakes.length)
-      ];
-
+      const chosen = mistakes[Math.floor(rng() * mistakes.length)];
       const options = seededShuffle(
         [
-          {
-            text: chosen.right,
-            isCorrect: true,
-          },
-          {
-            text: chosen.wrong,
-            isCorrect: false,
-          },
+          { text: chosen.right, isCorrect: true },
+          { text: chosen.wrong, isCorrect: false },
         ],
         rng,
       );
@@ -1417,13 +1080,7 @@ export function buildFeedPostForType(
       const ex = collectWordExamplePairs(w, false)[0];
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          false,
-          ex?.en,
-        ),
+        ...buildBasePost(postId, type, w, false, ex?.en),
         commonMistakes: {
           targetWord: w.word,
           options,
@@ -1432,15 +1089,10 @@ export function buildFeedPostForType(
       };
     }
 
-    /* ---------- Smart Review ---------- */
-
     case 'smart_review': {
       const retr = FSRS.retr(w.srs, now());
-
       const retrievabilityPct =
-        retr === null
-          ? null
-          : Math.round(retr * 100);
+        retr === null ? null : Math.round(retr * 100);
 
       const modes: Array<{
         mode: 'meaning' | 'recognize' | 'use';
@@ -1460,26 +1112,13 @@ export function buildFeedPostForType(
         },
       ];
 
-      const picked = modes[
-        Math.floor(rng() * modes.length)
-      ];
-
+      const picked = modes[Math.floor(rng() * modes.length)];
       const ex = collectWordExamplePairs(w, false)[0];
-
       const tip =
-        w.memory?.story ||
-        w.memory?.sound ||
-        w.mnemonic ||
-        undefined;
+        w.memory?.story || w.memory?.sound || w.mnemonic || undefined;
 
       return {
-        ...buildBasePost(
-          postId,
-          type,
-          w,
-          false,
-          ex?.en,
-        ),
+        ...buildBasePost(postId, type, w, false, ex?.en),
         smartReview: {
           mode: picked.mode,
           promptQuestion: picked.q,
@@ -1492,9 +1131,7 @@ export function buildFeedPostForType(
           mySentence: w.mysentence
             ? String(w.mysentence).trim()
             : undefined,
-          memoryTip: tip
-            ? String(tip).trim()
-            : undefined,
+          memoryTip: tip ? String(tip).trim() : undefined,
           retrievabilityPct,
         },
       };
@@ -1509,9 +1146,7 @@ export function getFilteredFeedWords(
   navMode: FeedNavMode = 'foryou',
 ): WordItem[] {
   const base = wordsInDeck('all').filter(
-    w =>
-      isLexical(w) &&
-      Boolean(String(w.word || '').trim()),
+    w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
 
   let list = base;
@@ -1539,13 +1174,7 @@ export function getFilteredFeedWords(
   }
 
   return list.filter(
-    w =>
-      getValidFormatsForWord(
-        w,
-        base,
-        navMode,
-        filter,
-      ).length > 0,
+    w => getValidFormatsForWord(w, base, navMode, filter).length > 0,
   );
 }
 
@@ -1554,22 +1183,13 @@ export function countAvailableSessionPosts(
   navMode: FeedNavMode = 'foryou',
 ): number {
   const allLex = wordsInDeck('all').filter(
-    w =>
-      isLexical(w) &&
-      Boolean(String(w.word || '').trim()),
+    w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
-
   const pool = getFilteredFeedWords(filter, navMode);
 
   let total = 0;
-
   for (const w of pool) {
-    total += getValidFormatsForWord(
-      w,
-      allLex,
-      navMode,
-      filter,
-    ).length;
+    total += getValidFormatsForWord(w, allLex, navMode, filter).length;
   }
 
   return total;
@@ -1581,7 +1201,6 @@ export function computeWordWeight(
   t = now(),
 ): number {
   const fuzzy = FeedState.fuzzyQueue.get(w.id);
-
   if (fuzzy && fuzzy.countdown <= 0) {
     return 1200;
   }
@@ -1634,22 +1253,17 @@ function weightedPick<T>(
   if (!items.length) return null;
 
   let total = 0;
-
   for (const x of items) {
     total += Math.max(0, x.weight);
   }
 
   if (total <= 0) {
-    return items[
-      Math.floor(rng() * items.length)
-    ].item;
+    return items[Math.floor(rng() * items.length)].item;
   }
 
   let r = rng() * total;
-
   for (const x of items) {
     r -= Math.max(0, x.weight);
-
     if (r <= 0) {
       return x.item;
     }
@@ -1665,66 +1279,43 @@ function pickFormatForWord(
   forbiddenType: FeedPostType | undefined,
   rng: () => number,
 ): FeedPostType | null {
-  let pool = unusedFormats.filter(
-    f => f !== forbiddenType,
-  );
-
+  let pool = unusedFormats.filter(f => f !== forbiddenType);
   if (!pool.length) {
     pool = [...unusedFormats];
   }
-
   if (!pool.length) return null;
 
   const prev = recentTypes[recentTypes.length - 1];
-
   const nonPrev = pool.filter(f => f !== prev);
-
   if (nonPrev.length > 0) {
     pool = nonPrev;
   }
 
   const recentWindow = recentTypes.slice(-6);
   const counts = new Map<FeedPostType, number>();
-
   for (const t of recentWindow) {
     counts.set(t, (counts.get(t) || 0) + 1);
   }
 
   const weighted = pool.map(fmt => {
     const used = counts.get(fmt) || 0;
-
     let weight = 10 / (1 + used * 2.2);
 
     if (
       navMode === 'discover' &&
-      [
-        'discovery',
-        'micro_context',
-        'collocation',
-        'comparison',
-      ].includes(fmt)
+      ['discovery', 'micro_context', 'collocation', 'comparison'].includes(fmt)
     ) {
       weight *= 1.45;
     } else if (
       navMode === 'review' &&
-      [
-        'smart_review',
-        'fill_blank',
-        'common_mistakes',
-      ].includes(fmt)
+      ['smart_review', 'fill_blank', 'common_mistakes'].includes(fmt)
     ) {
       weight *= 1.5;
-    } else if (
-      navMode === 'challenge' &&
-      QUIZ_POST_TYPES.has(fmt)
-    ) {
+    } else if (navMode === 'challenge' && QUIZ_POST_TYPES.has(fmt)) {
       weight *= 1.3;
     }
 
-    return {
-      item: fmt,
-      weight,
-    };
+    return { item: fmt, weight };
   });
 
   return weightedPick(weighted, rng);
@@ -1744,21 +1335,12 @@ export function generateFeedBatch(
   navMode: FeedNavMode = 'foryou',
 ): FeedBatchResult {
   const allLexical = wordsInDeck('all').filter(
-    w =>
-      isLexical(w) &&
-      Boolean(String(w.word || '').trim()),
+    w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
-
-  const eligibleWords = getFilteredFeedWords(
-    filter,
-    navMode,
-  );
+  const eligibleWords = getFilteredFeedWords(filter, navMode);
 
   if (!eligibleWords.length) {
-    return {
-      posts: [],
-      exhausted: true,
-    };
+    return { posts: [], exhausted: true };
   }
 
   const recentTypes: FeedPostType[] = existingPosts.length
@@ -1773,95 +1355,49 @@ export function generateFeedBatch(
   const tNow = now();
 
   for (let i = 0; i < batchSize; i++) {
-    if (
-      newPosts.length > 0 ||
-      existingPosts.length > 0
-    ) {
+    if (newPosts.length > 0 || existingPosts.length > 0) {
       FeedState.advanceFuzzyOnPostGenerated();
     }
 
     const candidates = eligibleWords
       .map(w => {
-        const valid = getValidFormatsForWord(
-          w,
-          allLexical,
-          navMode,
-          filter,
-        );
-
+        const valid = getValidFormatsForWord(w, allLexical, navMode, filter);
         const unused = valid.filter(
-          fmt =>
-            !FeedState.seenPairs.has(
-              `${w.id}:${fmt}`,
-            ),
+          fmt => !FeedState.seenPairs.has(`${w.id}:${fmt}`),
         );
-
-        return {
-          w,
-          unused,
-        };
+        return { w, unused };
       })
       .filter(c => c.unused.length > 0);
 
     if (!candidates.length) {
-      return {
-        posts: newPosts,
-        exhausted: true,
-      };
+      return { posts: newPosts, exhausted: true };
     }
 
-    const cooldown = Math.min(
-      4,
-      Math.max(
-        0,
-        Math.floor(candidates.length * 0.55),
-      ),
-    );
-
+    const cooldown = Math.min(4, Math.max(0, Math.floor(candidates.length * 0.55)));
     const blockedRecent = new Set(
-      cooldown > 0
-        ? recentIds.slice(-cooldown)
-        : [],
+      cooldown > 0 ? recentIds.slice(-cooldown) : [],
     );
 
     const nonRecent = candidates.filter(c => {
       const fuzzy = FeedState.fuzzyQueue.get(c.w.id);
-
       if (fuzzy && fuzzy.countdown <= 0) {
         return true;
       }
-
       return !blockedRecent.has(c.w.id);
     });
 
-    const activeCandidates = nonRecent.length
-      ? nonRecent
-      : candidates;
-
+    const activeCandidates = nonRecent.length ? nonRecent : candidates;
     const weightedWords = activeCandidates.map(c => ({
       item: c,
-      weight: computeWordWeight(
-        c.w,
-        navMode,
-        tNow,
-      ),
+      weight: computeWordWeight(c.w, navMode, tNow),
     }));
 
-    const chosen = weightedPick(
-      weightedWords,
-      () => FeedState.nextRand(),
-    );
-
+    const chosen = weightedPick(weightedWords, () => FeedState.nextRand());
     if (!chosen) break;
 
-    const fuzzyEntry = FeedState.fuzzyQueue.get(
-      chosen.w.id,
-    );
-
+    const fuzzyEntry = FeedState.fuzzyQueue.get(chosen.w.id);
     const forbiddenType =
-      fuzzyEntry && fuzzyEntry.countdown <= 0
-        ? fuzzyEntry.lastType
-        : undefined;
+      fuzzyEntry && fuzzyEntry.countdown <= 0 ? fuzzyEntry.lastType : undefined;
 
     const chosenFormat = pickFormatForWord(
       chosen.unused,
@@ -1870,7 +1406,6 @@ export function generateFeedBatch(
       forbiddenType,
       () => FeedState.nextRand(),
     );
-
     if (!chosenFormat) break;
 
     const post = buildFeedPostForType(
@@ -1881,24 +1416,15 @@ export function generateFeedBatch(
     );
 
     if (!post) {
-      FeedState.seenPairs.add(
-        `${chosen.w.id}:${chosenFormat}`,
-      );
-
+      FeedState.seenPairs.add(`${chosen.w.id}:${chosenFormat}`);
       continue;
     }
 
-    if (
-      fuzzyEntry &&
-      fuzzyEntry.countdown <= 0
-    ) {
+    if (fuzzyEntry && fuzzyEntry.countdown <= 0) {
       FeedState.fuzzyQueue.delete(chosen.w.id);
     }
 
-    FeedState.seenPairs.add(
-      `${chosen.w.id}:${chosenFormat}`,
-    );
-
+    FeedState.seenPairs.add(`${chosen.w.id}:${chosenFormat}`);
     newPosts.push(post);
 
     recentTypes.push(chosenFormat);
@@ -1909,23 +1435,9 @@ export function generateFeedBatch(
   }
 
   const hasMore = eligibleWords.some(w => {
-    const valid = getValidFormatsForWord(
-      w,
-      allLexical,
-      navMode,
-      filter,
-    );
-
-    return valid.some(
-      fmt =>
-        !FeedState.seenPairs.has(
-          `${w.id}:${fmt}`,
-        ),
-    );
+    const valid = getValidFormatsForWord(w, allLexical, navMode, filter);
+    return valid.some(fmt => !FeedState.seenPairs.has(`${w.id}:${fmt}`));
   });
 
-  return {
-    posts: newPosts,
-    exhausted: !hasMore,
-  };
+  return { posts: newPosts, exhausted: !hasMore };
 }
