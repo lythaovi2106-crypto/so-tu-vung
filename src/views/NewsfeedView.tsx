@@ -1,16 +1,32 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AudioRepeatPopover, type PopoverAnchor } from '../components/AudioRepeatPopover';
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+
+import {
+  AudioRepeatPopover,
+  type PopoverAnchor,
+} from '../components/AudioRepeatPopover';
+
 import { type PostRatingStatus } from '../components/feed/FeedActionBar';
 import { FeedHeader } from '../components/feed/FeedHeader';
 import { FeedPostCard } from '../components/feed/FeedPostCard';
 import { checkFillBlankAnswer } from '../components/feed/FeedQuizFormats';
+
 import { aiContextPack, aiOn } from '../core/ai';
+
 import {
   FeedState,
   countAvailableSessionPosts,
   generateFeedBatch,
 } from '../core/feedEngine';
+
 import { RepeatController, Sfx } from '../core/speech';
+
 import {
   S,
   loadSample,
@@ -19,6 +35,7 @@ import {
   toast,
   useStoreTick,
 } from '../core/store';
+
 import type {
   FeedChoiceOption,
   FeedFilter,
@@ -27,135 +44,292 @@ import type {
   WordItem,
 } from '../core/types';
 
+/* =========================================================
+   CONFIGURATION
+========================================================= */
+
 const BATCH_SIZE = 6;
+
+/* =========================================================
+   COMPONENT
+========================================================= */
 
 export const NewsfeedView: React.FC = () => {
   useStoreTick();
 
+  /* -------------------------------------------------------
+     1. MAIN STATE
+  ------------------------------------------------------- */
+
   const [navMode, setNavMode] = useState<FeedNavMode>('foryou');
   const [filter, setFilter] = useState<FeedFilter>('all');
-  const [posts, setPosts] = useState<FeedPost[]>([]);
-  const [exhausted, setExhausted] = useState<boolean>(false);
-  const [sessionReviewed, setSessionReviewed] = useState<number>(() => FeedState.sessionReviewed);
-  const [popover, setPopover] = useState<PopoverAnchor | null>(null);
-  const [repeatActive, setRepeatActive] = useState<boolean>(() => RepeatController.getState().active);
-  const [activeAudioPostId, setActiveAudioPostId] = useState<string | null>(null);
 
-  // Per-post interactive states
-  const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
-  const [contextViOpen, setContextViOpen] = useState<Record<string, boolean>>({});
-  const [contextLoading, setContextLoading] = useState<Record<string, boolean>>({});
-  const [contextErrors, setContextErrors] = useState<Record<string, string>>({});
-  const [expandedCollocs, setExpandedCollocs] = useState<Record<string, boolean>>({});
-  const [reviewRevealed, setReviewRevealed] = useState<Record<string, boolean>>({});
-  const [choiceAnswers, setChoiceAnswers] = useState<Record<string, string>>({});
-  const [fillInputs, setFillInputs] = useState<Record<string, string>>({});
+  const [posts, setPosts] = useState<FeedPost[]>([]);
+  const [exhausted, setExhausted] = useState(false);
+
+  const [sessionReviewed, setSessionReviewed] = useState(
+    () => FeedState.sessionReviewed,
+  );
+
+  const [popover, setPopover] = useState<PopoverAnchor | null>(null);
+
+  const [repeatActive, setRepeatActive] = useState(
+    () => RepeatController.getState().active,
+  );
+
+  const [activeAudioPostId, setActiveAudioPostId] = useState<string | null>(
+    null,
+  );
+
+  /* -------------------------------------------------------
+     2. PER-POST INTERACTION STATE
+  ------------------------------------------------------- */
+
+  const [revealedSpoilers, setRevealedSpoilers] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [contextViOpen, setContextViOpen] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [contextLoading, setContextLoading] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [contextErrors, setContextErrors] = useState<
+    Record<string, string>
+  >({});
+
+  const [expandedCollocs, setExpandedCollocs] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [reviewRevealed, setReviewRevealed] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [choiceAnswers, setChoiceAnswers] = useState<
+    Record<string, string>
+  >({});
+
+  const [fillInputs, setFillInputs] = useState<
+    Record<string, string>
+  >({});
+
   const [fillSubmitted, setFillSubmitted] = useState<
     Record<string, { value: string; isCorrect: boolean }>
   >({});
-  const [mistakeAnswers, setMistakeAnswers] = useState<Record<string, number>>({});
-  const [audioRates, setAudioRates] = useState<Record<string, 0.8 | 1.0>>({});
-  const [audioTargets, setAudioTargets] = useState<Record<string, 'word' | 'example'>>({});
-  const [ratingStatus, setRatingStatus] = useState<Record<string, PostRatingStatus>>({});
-  const [ratingBusy, setRatingBusy] = useState<Record<string, boolean>>({});
-  const [feedbackBanner, setFeedbackBanner] = useState<Record<string, string>>({});
+
+  const [mistakeAnswers, setMistakeAnswers] = useState<
+    Record<string, number>
+  >({});
+
+  const [audioRates, setAudioRates] = useState<
+    Record<string, 0.8 | 1.0>
+  >({});
+
+  const [audioTargets, setAudioTargets] = useState<
+    Record<string, 'word' | 'example'>
+  >({});
+
+  const [ratingStatus, setRatingStatus] = useState<
+    Record<string, PostRatingStatus>
+  >({});
+
+  const [ratingBusy, setRatingBusy] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [feedbackBanner, setFeedbackBanner] = useState<
+    Record<string, string>
+  >({});
+
+  /* -------------------------------------------------------
+     3. REFS
+  ------------------------------------------------------- */
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+
   const prevWordCountRef = useRef<number>(S.words.size);
+
   const autoGenAttemptedRef = useRef<Set<string>>(new Set());
 
-  const resetAndGenerate = useCallback((nextFilter: FeedFilter, nextNav: FeedNavMode) => {
-    RepeatController.stop();
-    setActiveAudioPostId(null);
-    setPopover(null);
-    autoGenAttemptedRef.current.clear();
-    FeedState.refreshSession();
-    const res = generateFeedBatch([], nextFilter, BATCH_SIZE, nextNav);
-    setPosts(res.posts);
-    setExhausted(res.exhausted);
-    setRevealedSpoilers({});
-    setContextViOpen({});
-    setContextLoading({});
-    setContextErrors({});
-    setExpandedCollocs({});
-    setReviewRevealed({});
-    setChoiceAnswers({});
-    setFillInputs({});
-    setFillSubmitted({});
-    setMistakeAnswers({});
-    setRatingStatus({});
-    setRatingBusy({});
-    setFeedbackBanner({});
-  }, []);
+  const mountedRef = useRef(true);
 
-  // Initialize feed on mount and when filter/navMode changes
-  useEffect(() => {
-    resetAndGenerate(filter, navMode);
-  }, [filter, navMode, resetAndGenerate]);
+  /* -------------------------------------------------------
+     4. RESET FEED
+  ------------------------------------------------------- */
 
-  // React to vocabulary database going from empty -> populated (e.g. loadSample) or deletions
-  const totalWords = S.words.size;
-  useEffect(() => {
-    const prev = prevWordCountRef.current;
-    prevWordCountRef.current = totalWords;
-    if (prev === 0 && totalWords > 0) {
-      resetAndGenerate(filter, navMode);
-    } else if (totalWords < prev) {
-      setPosts(curr => curr.filter(p => S.words.has(p.wordId)));
-    }
-  }, [totalWords, filter, navMode, resetAndGenerate]);
+  const resetAndGenerate = useCallback(
+    (nextFilter: FeedFilter, nextNav: FeedNavMode) => {
+      RepeatController.stop();
+
+      setActiveAudioPostId(null);
+      setPopover(null);
+
+      autoGenAttemptedRef.current.clear();
+
+      FeedState.refreshSession();
+
+      const result = generateFeedBatch(
+        [],
+        nextFilter,
+        BATCH_SIZE,
+        nextNav,
+      );
+
+      setPosts(result.posts);
+      setExhausted(result.exhausted);
+
+      setRevealedSpoilers({});
+      setContextViOpen({});
+      setContextLoading({});
+      setContextErrors({});
+      setExpandedCollocs({});
+      setReviewRevealed({});
+      setChoiceAnswers({});
+      setFillInputs({});
+      setFillSubmitted({});
+      setMistakeAnswers({});
+      setRatingStatus({});
+      setRatingBusy({});
+      setFeedbackBanner({});
+    },
+    [],
+  );
+
+  /* -------------------------------------------------------
+     5. INITIALIZATION
+  ------------------------------------------------------- */
 
   useEffect(() => {
-    const unsubFeed = FeedState.subscribe(() => {
-      setSessionReviewed(FeedState.sessionReviewed);
-    });
-    const unsubRepeat = RepeatController.subscribe(st => {
-      setRepeatActive(st.active);
-      if (!st.active) {
-        setActiveAudioPostId(null);
-      }
-    });
+    mountedRef.current = true;
+
     return () => {
-      unsubFeed();
-      unsubRepeat();
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
+      mountedRef.current = false;
       RepeatController.stop();
     };
   }, []);
 
-  const loadMore = useCallback(() => {
-    if (exhausted) return;
-    setPosts(prev => {
-      const res = generateFeedBatch(prev, filter, BATCH_SIZE, navMode);
-      setExhausted(res.exhausted);
-      return res.posts.length ? [...prev, ...res.posts] : prev;
-    });
-  }, [exhausted, filter, navMode]);
+  useEffect(() => {
+    resetAndGenerate(filter, navMode);
+  }, [filter, navMode, resetAndGenerate]);
+
+  /* -------------------------------------------------------
+     6. REACT TO VOCABULARY CHANGES
+  ------------------------------------------------------- */
+
+  const totalWords = S.words.size;
 
   useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || exhausted || typeof IntersectionObserver === 'undefined') return;
-    const obs = new IntersectionObserver(
+    const previousCount = prevWordCountRef.current;
+
+    prevWordCountRef.current = totalWords;
+
+    // Vocabulary changed from empty to populated.
+    if (previousCount === 0 && totalWords > 0) {
+      resetAndGenerate(filter, navMode);
+      return;
+    }
+
+    // Some vocabulary cards were deleted.
+    if (totalWords < previousCount) {
+      setPosts(current =>
+        current.filter(post => S.words.has(post.wordId)),
+      );
+    }
+  }, [totalWords, filter, navMode, resetAndGenerate]);
+
+  /* -------------------------------------------------------
+     7. SUBSCRIPTIONS
+  ------------------------------------------------------- */
+
+  useEffect(() => {
+    const unsubscribeFeed = FeedState.subscribe(() => {
+      setSessionReviewed(FeedState.sessionReviewed);
+    });
+
+    const unsubscribeRepeat = RepeatController.subscribe(state => {
+      setRepeatActive(state.active);
+
+      if (!state.active) {
+        setActiveAudioPostId(null);
+      }
+    });
+
+    return () => {
+      unsubscribeFeed();
+      unsubscribeRepeat();
+    };
+  }, []);
+
+  /* -------------------------------------------------------
+     8. LOAD MORE POSTS
+  ------------------------------------------------------- */
+
+  const loadMore = useCallback(() => {
+    if (exhausted) return;
+
+    const result = generateFeedBatch(
+      posts,
+      filter,
+      BATCH_SIZE,
+      navMode,
+    );
+
+    if (result.posts.length > posts.length) {
+      setPosts(result.posts);
+    }
+
+    setExhausted(result.exhausted);
+  }, [posts, filter, navMode, exhausted]);
+
+  /* -------------------------------------------------------
+     9. INFINITE SCROLL
+  ------------------------------------------------------- */
+
+  useEffect(() => {
+    const element = sentinelRef.current;
+
+    if (
+      !element ||
+      exhausted ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
       entries => {
-        if (entries.some(e => e.isIntersecting)) {
+        if (entries.some(entry => entry.isIntersecting)) {
           loadMore();
         }
       },
-      { rootMargin: '280px 0px' },
+      {
+        rootMargin: '280px 0px',
+      },
     );
-    obs.observe(el);
-    return () => obs.disconnect();
+
+    observer.observe(element);
+
+    return () => {
+      observer.disconnect();
+    };
   }, [loadMore, exhausted, posts.length]);
+
+  /* -------------------------------------------------------
+     10. AVAILABLE SESSION COUNT
+  ------------------------------------------------------- */
 
   const availableCount = useMemo(
     () => countAvailableSessionPosts(filter, navMode),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [filter, navMode, totalWords, posts.length, sessionReviewed],
   );
+
+  /* -------------------------------------------------------
+     11. POPOVER
+  ------------------------------------------------------- */
 
   const closePopover = useCallback(() => {
     setPopover(null);
@@ -166,19 +340,35 @@ export const NewsfeedView: React.FC = () => {
     setPopover(anchor);
   }, []);
 
+  /* -------------------------------------------------------
+     12. AUDIO CONTROL
+  ------------------------------------------------------- */
+
   const handleStopAudio = useCallback(() => {
     RepeatController.stop();
     setActiveAudioPostId(null);
   }, []);
 
   const handlePlayAudio = useCallback(
-    (post: FeedPost, target: 'word' | 'example', rate: 0.8 | 1.0) => {
+    (
+      post: FeedPost,
+      target: 'word' | 'example',
+      rate: 0.8 | 1.0,
+    ) => {
       const text =
-        target === 'example' && post.exampleAudioText ? post.exampleAudioText : post.audioText;
+        target === 'example' && post.exampleAudioText
+          ? post.exampleAudioText
+          : post.audioText;
+
       if (!text) return;
 
-      const cur = RepeatController.getState();
-      if (cur.active && activeAudioPostId === post.postId && cur.text === text) {
+      const current = RepeatController.getState();
+
+      if (
+        current.active &&
+        activeAudioPostId === post.postId &&
+        current.text === text
+      ) {
         RepeatController.stop();
         setActiveAudioPostId(null);
         return;
@@ -186,254 +376,528 @@ export const NewsfeedView: React.FC = () => {
 
       setPopover(null);
       setActiveAudioPostId(post.postId);
-      RepeatController.speakOnce(text, rate, post.wordId);
+
+      RepeatController.speakOnce(
+        text,
+        rate,
+        post.wordId,
+      );
     },
     [activeAudioPostId],
   );
 
   const handleToggleRate = useCallback((postId: string) => {
-    setAudioRates(prev => ({
-      ...prev,
-      [postId]: prev[postId] === 0.8 ? 1.0 : 0.8,
+    setAudioRates(previous => ({
+      ...previous,
+      [postId]: previous[postId] === 0.8 ? 1.0 : 0.8,
     }));
   }, []);
 
   const handleToggleAudioTarget = useCallback((postId: string) => {
-    setAudioTargets(prev => ({
-      ...prev,
-      [postId]: prev[postId] === 'example' ? 'word' : 'example',
+    setAudioTargets(previous => ({
+      ...previous,
+      [postId]:
+        previous[postId] === 'example' ? 'word' : 'example',
     }));
   }, []);
 
-  const handleToggleStar = useCallback((w: WordItem) => {
-    w.starred = !w.starred;
-    persistWord(w);
-    toast(w.starred ? `Đã ghim ★ “${w.word}”.` : `Đã bỏ ghim “${w.word}”.`);
+  /* -------------------------------------------------------
+     13. STAR / PIN
+  ------------------------------------------------------- */
+
+  const handleToggleStar = useCallback((word: WordItem) => {
+    const nextStarred = !word.starred;
+
+    const updated: WordItem = {
+      ...word,
+      starred: nextStarred,
+    };
+
+    persistWord(updated);
+
+    toast(
+      nextStarred
+        ? `Đã ghim ★ “${word.word}”.`
+        : `Đã bỏ ghim “${word.word}”.`,
+    );
   }, []);
 
-  const handleRemember = useCallback((post: FeedPost, w: WordItem) => {
-    if (FeedState.isPostRated(post.postId)) return;
-    setRatingBusy(prev => ({ ...prev, [post.postId]: true }));
-    try {
-      const updated = FeedState.markRemembered(w.id, post.postId);
-      if (updated) {
+  /* -------------------------------------------------------
+     14. REMEMBERED
+  ------------------------------------------------------- */
+
+  const handleRemember = useCallback(
+    (post: FeedPost, word: WordItem) => {
+      if (FeedState.isPostRated(post.postId)) return;
+
+      setRatingBusy(previous => ({
+        ...previous,
+        [post.postId]: true,
+      }));
+
+      try {
+        const updated = FeedState.markRemembered(
+          word.id,
+          post.postId,
+        );
+
+        if (!updated) return;
+
         Sfx.play('ok');
-        setRatingStatus(prev => ({ ...prev, [post.postId]: 'remembered' }));
-        setFeedbackBanner(prev => ({
-          ...prev,
-          [post.postId]: `👍 Đã ghi nhận nhớ “${w.word}” — cập nhật lịch FSRS (Good).`,
-        }));
-        toast(`Đã nhớ “${w.word}” — giãn lịch ôn FSRS.`, 'ok');
-      }
-    } finally {
-      setRatingBusy(prev => ({ ...prev, [post.postId]: false }));
-    }
-  }, []);
 
-  const handleFuzzy = useCallback((post: FeedPost, w: WordItem) => {
-    if (FeedState.isPostRated(post.postId)) return;
-    setRatingBusy(prev => ({ ...prev, [post.postId]: true }));
-    try {
-      const updated = FeedState.markFuzzy(w.id, post.type, post.postId);
-      if (updated) {
-        setRatingStatus(prev => ({ ...prev, [post.postId]: 'fuzzy' }));
-        setFeedbackBanner(prev => ({
-          ...prev,
-          [post.postId]: `🔁 Đã đưa “${w.word}” vào hàng đợi nhắc lại sau 3–5 bài dưới định dạng khác.`,
+        setRatingStatus(previous => ({
+          ...previous,
+          [post.postId]: 'remembered',
         }));
-        toast(`Sẽ nhắc lại “${w.word}” ngay trên bảng tin.`, 'ok');
-      }
-    } finally {
-      setRatingBusy(prev => ({ ...prev, [post.postId]: false }));
-    }
-  }, []);
 
-  const handleSelectChoice = useCallback((postId: string, opt: FeedChoiceOption) => {
-    setChoiceAnswers(prev => {
-      if (prev[postId]) return prev;
-      Sfx.play(opt.isCorrect ? 'ok' : 'bad');
+        setFeedbackBanner(previous => ({
+          ...previous,
+          [post.postId]:
+            `👍 Đã ghi nhận nhớ “${word.word}” — cập nhật lịch FSRS (Good).`,
+        }));
+
+        toast(
+          `Đã nhớ “${word.word}” — giãn lịch ôn FSRS.`,
+          'ok',
+        );
+      } finally {
+        setRatingBusy(previous => ({
+          ...previous,
+          [post.postId]: false,
+        }));
+      }
+    },
+    [],
+  );
+
+  /* -------------------------------------------------------
+     15. FUZZY / REVIEW AGAIN
+  ------------------------------------------------------- */
+
+  const handleFuzzy = useCallback(
+    (post: FeedPost, word: WordItem) => {
+      if (FeedState.isPostRated(post.postId)) return;
+
+      setRatingBusy(previous => ({
+        ...previous,
+        [post.postId]: true,
+      }));
+
+      try {
+        const updated = FeedState.markFuzzy(
+          word.id,
+          post.type,
+          post.postId,
+        );
+
+        if (!updated) return;
+
+        setRatingStatus(previous => ({
+          ...previous,
+          [post.postId]: 'fuzzy',
+        }));
+
+        setFeedbackBanner(previous => ({
+          ...previous,
+          [post.postId]:
+            `🔁 Đã đưa “${word.word}” vào hàng đợi nhắc lại sau 3–5 bài dưới định dạng khác.`,
+        }));
+
+        toast(
+          `Sẽ nhắc lại “${word.word}” ngay trên bảng tin.`,
+          'ok',
+        );
+      } finally {
+        setRatingBusy(previous => ({
+          ...previous,
+          [post.postId]: false,
+        }));
+      }
+    },
+    [],
+  );
+
+  /* -------------------------------------------------------
+     16. MULTIPLE CHOICE
+  ------------------------------------------------------- */
+
+  const handleSelectChoice = useCallback(
+    (postId: string, option: FeedChoiceOption) => {
+      // Prevent answering the same post twice.
+      if (choiceAnswers[postId]) return;
+
+      Sfx.play(option.isCorrect ? 'ok' : 'bad');
+
       FeedState.incrementSessionReviewed();
-      return { ...prev, [postId]: opt.label };
-    });
-  }, []);
 
-  const handleFillInputChange = useCallback((postId: string, val: string) => {
-    setFillInputs(prev => ({ ...prev, [postId]: val }));
-  }, []);
+      setChoiceAnswers(previous => {
+        if (previous[postId]) return previous;
+
+        return {
+          ...previous,
+          [postId]: option.label,
+        };
+      });
+    },
+    [choiceAnswers],
+  );
+
+  /* -------------------------------------------------------
+     17. FILL IN THE BLANK
+  ------------------------------------------------------- */
+
+  const handleFillInputChange = useCallback(
+    (postId: string, value: string) => {
+      setFillInputs(previous => ({
+        ...previous,
+        [postId]: value,
+      }));
+    },
+    [],
+  );
 
   const handleFillSubmit = useCallback(
     (post: FeedPost) => {
-      const val = (fillInputs[post.postId] || '').trim();
-      if (!val || fillSubmitted[post.postId]) return;
-      const isCorrect = checkFillBlankAnswer(post, val);
+      const value = (fillInputs[post.postId] || '').trim();
+
+      if (!value || fillSubmitted[post.postId]) return;
+
+      const isCorrect = checkFillBlankAnswer(post, value);
+
       Sfx.play(isCorrect ? 'ok' : 'bad');
+
       FeedState.incrementSessionReviewed();
-      setFillSubmitted(prev => ({
-        ...prev,
-        [post.postId]: { value: val, isCorrect },
+
+      setFillSubmitted(previous => ({
+        ...previous,
+        [post.postId]: {
+          value,
+          isCorrect,
+        },
       }));
     },
     [fillInputs, fillSubmitted],
   );
 
-  const handleSelectMistake = useCallback((postId: string, idx: number, isCorrect: boolean) => {
-    setMistakeAnswers(prev => {
-      if (typeof prev[postId] === 'number') return prev;
+  /* -------------------------------------------------------
+     18. MISTAKE QUIZ
+  ------------------------------------------------------- */
+
+  const handleSelectMistake = useCallback(
+    (postId: string, index: number, isCorrect: boolean) => {
+      if (typeof mistakeAnswers[postId] === 'number') return;
+
       Sfx.play(isCorrect ? 'ok' : 'bad');
+
       FeedState.incrementSessionReviewed();
-      return { ...prev, [postId]: idx };
-    });
-  }, []);
 
-  const handleRegenerateContext = useCallback(async (post: FeedPost, w: WordItem, silent = false) => {
-    setContextLoading(prev => ({ ...prev, [post.postId]: true }));
-    setContextErrors(prev => {
-      const next = { ...prev };
-      delete next[post.postId];
-      return next;
-    });
-    try {
-      const pack = await aiContextPack(w, { previousText: post.microContext?.text });
-      const q0 = pack.questions[0];
-      setPosts(prev =>
-        prev.map(p =>
-          p.postId === post.postId && p.microContext
-            ? {
-                ...p,
-                exampleAudioText: pack.text,
-                microContext: {
-                  ...p.microContext,
-                  text: pack.text,
-                  textVi: pack.vi,
-                  vi: pack.vi || p.microContext.vi,
-                  source: 'ai',
-                  variantIdx: p.microContext.variantIdx + 1,
-                  grammarNote: pack.grammarNote || p.microContext.grammarNote,
-                  quiz: q0
-                    ? {
-                        q: q0.q,
-                        options: (q0.options || []).map(optLabel => ({
-                          label: optLabel,
-                          isCorrect: optLabel === q0.answer,
-                        })),
-                        answer: q0.answer,
-                        explain: q0.explain || '',
-                      }
-                    : p.microContext.quiz,
-                },
-              }
-            : p,
-        ),
-      );
-      if (!silent) {
-        toast(`Đã tạo ngữ cảnh mới cho “${w.word}”.`, 'ok');
+      setMistakeAnswers(previous => {
+        if (typeof previous[postId] === 'number') {
+          return previous;
+        }
+
+        return {
+          ...previous,
+          [postId]: index,
+        };
+      });
+    },
+    [mistakeAnswers],
+  );
+
+  /* -------------------------------------------------------
+     19. REGENERATE AI CONTEXT
+  ------------------------------------------------------- */
+
+  const handleRegenerateContext = useCallback(
+    async (
+      post: FeedPost,
+      word: WordItem,
+      silent = false,
+    ) => {
+      if (contextLoading[post.postId]) return;
+
+      setContextLoading(previous => ({
+        ...previous,
+        [post.postId]: true,
+      }));
+
+      setContextErrors(previous => {
+        const next = { ...previous };
+        delete next[post.postId];
+        return next;
+      });
+
+      try {
+        const pack = await aiContextPack(word, {
+          previousText: post.microContext?.text,
+        });
+
+        if (!mountedRef.current) return;
+
+        const firstQuestion = pack.questions?.[0];
+
+        const options = firstQuestion?.options || [];
+
+        const nextQuiz = firstQuestion
+          ? {
+              q: firstQuestion.q,
+              options: options.map(label => ({
+                label,
+                isCorrect: label === firstQuestion.answer,
+              })),
+              answer: firstQuestion.answer,
+              explain: firstQuestion.explain || '',
+            }
+          : undefined;
+
+        setPosts(previous =>
+          previous.map(current => {
+            if (
+              current.postId !== post.postId ||
+              !current.microContext
+            ) {
+              return current;
+            }
+
+            return {
+              ...current,
+
+              exampleAudioText: pack.text,
+
+              microContext: {
+                ...current.microContext,
+
+                text: pack.text,
+                textVi: pack.vi,
+                vi: pack.vi || current.microContext.vi,
+
+                source: pack.source === 'ai' ? 'ai' : 'card',
+
+                variantIdx:
+                  current.microContext.variantIdx + 1,
+
+                grammarNote:
+                  pack.grammarNote ||
+                  current.microContext.grammarNote,
+
+                quiz: nextQuiz || current.microContext.quiz,
+              },
+            };
+          }),
+        );
+
+        if (!silent) {
+          toast(
+            `Đã tạo ngữ cảnh mới cho “${word.word}”.`,
+            'ok',
+          );
+        }
+      } catch (error: unknown) {
+        if (!mountedRef.current) return;
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Chưa gọi được AI. Hãy kiểm tra cấu hình trong Cài đặt.';
+
+        setContextErrors(previous => ({
+          ...previous,
+          [post.postId]: message,
+        }));
+      } finally {
+        if (mountedRef.current) {
+          setContextLoading(previous => ({
+            ...previous,
+            [post.postId]: false,
+          }));
+        }
       }
-    } catch (err: any) {
-      const msg = err?.message || 'Chưa gọi được Gemini API. Hãy kiểm tra cấu hình AI trong Cài đặt.';
-      setContextErrors(prev => ({ ...prev, [post.postId]: msg }));
-    } finally {
-      setContextLoading(prev => ({ ...prev, [post.postId]: false }));
-    }
-  }, []);
+    },
+    [contextLoading],
+  );
 
-  // Tự động gọi AI tạo đoạn truyện ngữ cảnh 3-5 câu cho thẻ micro_context mới xuất hiện
+  /* -------------------------------------------------------
+     20. AUTOMATIC AI CONTEXT GENERATION
+  ------------------------------------------------------- */
+
   useEffect(() => {
     if (!aiOn()) return;
-    const isAnyLoading = Object.values(contextLoading).some(Boolean);
-    if (isAnyLoading) return;
 
-    const pendingPost = posts.find(
-      p =>
-        p.type === 'micro_context' &&
-        p.microContext?.source !== 'ai' &&
-        !autoGenAttemptedRef.current.has(p.postId),
+    const hasLoadingContext = Object.values(contextLoading).some(
+      Boolean,
     );
+
+    if (hasLoadingContext) return;
+
+    const pendingPost = posts.find(post =>
+      post.type === 'micro_context' &&
+      post.microContext?.source !== 'ai' &&
+      !autoGenAttemptedRef.current.has(post.postId),
+    );
+
     if (!pendingPost) return;
 
-    const w = S.words.get(pendingPost.wordId);
-    if (!w) return;
+    const word = S.words.get(pendingPost.wordId);
 
+    if (!word) return;
+
+    // Mark before calling AI to prevent duplicate requests.
     autoGenAttemptedRef.current.add(pendingPost.postId);
-    handleRegenerateContext(pendingPost, w, true);
+
+    void handleRegenerateContext(
+      pendingPost,
+      word,
+      true,
+    );
   }, [posts, contextLoading, handleRegenerateContext]);
 
+  /* -------------------------------------------------------
+     21. SPOILER
+  ------------------------------------------------------- */
+
   const handleToggleSpoiler = useCallback((postId: string) => {
-    setRevealedSpoilers(prev => ({ ...prev, [postId]: !prev[postId] }));
+    setRevealedSpoilers(previous => ({
+      ...previous,
+      [postId]: !previous[postId],
+    }));
   }, []);
+
+  /* -------------------------------------------------------
+     22. VIETNAMESE CONTEXT
+  ------------------------------------------------------- */
 
   const handleToggleContextVi = useCallback((postId: string) => {
-    setContextViOpen(prev => ({ ...prev, [postId]: !prev[postId] }));
+    setContextViOpen(previous => ({
+      ...previous,
+      [postId]: !previous[postId],
+    }));
   }, []);
 
-  const handleToggleCollocRow = useCallback((postId: string, idx: number) => {
-    const key = `${postId}:${idx}`;
-    setExpandedCollocs(prev => ({ ...prev, [key]: !prev[key] }));
-  }, []);
+  /* -------------------------------------------------------
+     23. COLLOCATIONS
+  ------------------------------------------------------- */
+
+  const handleToggleCollocRow = useCallback(
+    (postId: string, index: number) => {
+      const key = `${postId}:${index}`;
+
+      setExpandedCollocs(previous => ({
+        ...previous,
+        [key]: !previous[key],
+      }));
+    },
+    [],
+  );
 
   const handleToggleAllCollocs = useCallback(
     (post: FeedPost) => {
       const rows = post.collocation?.rows || [];
+
       if (!rows.length) return;
-      const allOpen = rows.every((_, idx) => Boolean(expandedCollocs[`${post.postId}:${idx}`]));
-      setExpandedCollocs(prev => {
-        const next = { ...prev };
-        rows.forEach((_, idx) => {
-          next[`${post.postId}:${idx}`] = !allOpen;
+
+      const allOpen = rows.every((_, index) =>
+        Boolean(expandedCollocs[`${post.postId}:${index}`]),
+      );
+
+      setExpandedCollocs(previous => {
+        const next = { ...previous };
+
+        rows.forEach((_, index) => {
+          next[`${post.postId}:${index}`] = !allOpen;
         });
+
         return next;
       });
     },
     [expandedCollocs],
   );
 
+  /* -------------------------------------------------------
+     24. REVIEW REVEAL
+  ------------------------------------------------------- */
+
   const handleToggleReviewReveal = useCallback((postId: string) => {
-    setReviewRevealed(prev => ({ ...prev, [postId]: !prev[postId] }));
+    setReviewRevealed(previous => ({
+      ...previous,
+      [postId]: !previous[postId],
+    }));
   }, []);
+
+  /* -------------------------------------------------------
+     25. REFRESH
+  ------------------------------------------------------- */
 
   const handleRefresh = useCallback(() => {
     resetAndGenerate(filter, navMode);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    window.scrollTo({
+      top: 0,
+      behavior: 'smooth',
+    });
   }, [filter, navMode, resetAndGenerate]);
+
+  /* -------------------------------------------------------
+     26. EMPTY STATE
+  ------------------------------------------------------- */
 
   const emptyMessage = useMemo(() => {
     if (navMode === 'review') {
       return {
         title: 'Chưa có từ nào cần ôn tập trong bộ lọc này',
-        desc: 'Tab Ôn tập hiển thị các từ bạn đã bắt đầu học hoặc đến hạn FSRS. Hãy học vài từ mới ở tab Khám phá hoặc Dành cho bạn nhé.',
+        desc:
+          'Tab Ôn tập hiển thị các từ bạn đã bắt đầu học hoặc đến hạn FSRS. Hãy học vài từ mới ở tab Khám phá hoặc Dành cho bạn nhé.',
       };
     }
+
     if (filter === 'due') {
       return {
         title: 'Không có từ nào đến hạn ôn tập hôm nay',
-        desc: 'Tuyệt vời! Bạn có thể chuyển sang “Tất cả” hoặc tab “Khám phá” để tiếp tục lướt bảng tin.',
+        desc:
+          'Tuyệt vời! Bạn có thể chuyển sang “Tất cả” hoặc tab “Khám phá” để tiếp tục lướt bảng tin.',
       };
     }
+
     if (filter === 'starred') {
       return {
         title: 'Chưa có từ nào được ghim quan trọng',
-        desc: 'Hãy bấm nút ☆ Ghim trên bài đăng bất kỳ để gom những từ ưu tiên vào đây.',
+        desc:
+          'Hãy bấm nút ☆ Ghim trên bài đăng bất kỳ để gom những từ ưu tiên vào đây.',
       };
     }
+
     if (filter === 'hard') {
       return {
         title: 'Chưa có từ hay quên nào',
-        desc: 'Các từ có số lần quên cao hoặc được đánh dấu 🔁 Nhắc lại sẽ tự động xuất hiện ở mục này.',
+        desc:
+          'Các từ có số lần quên cao hoặc được đánh dấu 🔁 Nhắc lại sẽ tự động xuất hiện ở mục này.',
       };
     }
+
     if (filter === 'quiz' || navMode === 'challenge') {
       return {
         title: 'Chưa đủ dữ liệu thật để tạo thử thách',
-        desc: 'Cần thêm ít nhất 3 từ cùng từ loại hoặc thẻ có câu ví dụ / lỗi sai hợp lệ để tạo quiz mà không sinh dữ liệu giả.',
+        desc:
+          'Cần thêm ít nhất 3 từ cùng từ loại hoặc thẻ có câu ví dụ / lỗi sai hợp lệ để tạo quiz mà không sinh dữ liệu giả.',
       };
     }
+
     return {
       title: 'Không có bài đăng hợp lệ khớp bộ lọc',
-      desc: 'Thử chuyển sang bộ lọc “Tất cả” hoặc tab “Dành cho bạn”.',
+      desc:
+        'Thử chuyển sang bộ lọc “Tất cả” hoặc tab “Dành cho bạn”.',
     };
   }, [filter, navMode]);
 
+  /* =======================================================
+     27. RENDER
+  ======================================================= */
+
   return (
     <div className="feed-page">
+
+      {/* FEED HEADER */}
+
       <FeedHeader
         navMode={navMode}
         filter={filter}
@@ -447,66 +911,140 @@ export const NewsfeedView: React.FC = () => {
         onStopAudio={handleStopAudio}
       />
 
+      {/* EMPTY VOCABULARY */}
+
       {!S.words.size ? (
         <section className="card empty">
           <h3>Chưa có từ vựng nào trong sổ</h3>
-          <p className="small muted" style={{ maxWidth: 460 }}>
+
+          <p
+            className="small muted"
+            style={{ maxWidth: 460 }}
+          >
             Hãy thêm từ đầu tiên hoặc nạp bộ từ mẫu để Bảng Tin tự động tạo các bài đăng học tập cá nhân hóa.
           </p>
+
           <div className="row">
-            <a className="btn primary" href="#add">
+            <a
+              className="btn primary"
+              href="#add"
+            >
               ＋ Thêm từ mới
             </a>
-            <button type="button" className="btn" onClick={() => loadSample()}>
+
+            <button
+              type="button"
+              className="btn"
+              onClick={() => loadSample()}
+            >
               Dùng thử bộ mẫu
             </button>
           </div>
         </section>
+
       ) : !posts.length ? (
+
+        /* EMPTY FEED */
+
         <section className="card empty">
           <h3>{emptyMessage.title}</h3>
-          <p className="small muted" style={{ maxWidth: 460 }}>
+
+          <p
+            className="small muted"
+            style={{ maxWidth: 460 }}
+          >
             {emptyMessage.desc}
           </p>
+
           <div className="row">
             {filter !== 'all' && (
-              <button type="button" className="btn primary" onClick={() => setFilter('all')}>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => setFilter('all')}
+              >
                 Xem tất cả
               </button>
             )}
+
             {navMode !== 'foryou' && (
-              <button type="button" className="btn" onClick={() => setNavMode('foryou')}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setNavMode('foryou')}
+              >
                 Sang tab Dành cho bạn
               </button>
             )}
           </div>
         </section>
+
       ) : (
+
+        /* FEED STREAM */
+
         <div className="feed-stream">
+
           {posts.map(post => {
-            const w = S.words.get(post.wordId);
-            if (!w) return null;
+            const word = S.words.get(post.wordId);
+
+            if (!word) return null;
+
             return (
               <FeedPostCard
                 key={post.postId}
                 post={post}
-                word={w}
-                spoilerOpen={Boolean(revealedSpoilers[post.postId])}
-                contextViOpen={Boolean(contextViOpen[post.postId])}
-                contextLoading={Boolean(contextLoading[post.postId])}
+                word={word}
+
+                spoilerOpen={Boolean(
+                  revealedSpoilers[post.postId],
+                )}
+
+                contextViOpen={Boolean(
+                  contextViOpen[post.postId],
+                )}
+
+                contextLoading={Boolean(
+                  contextLoading[post.postId],
+                )}
+
                 contextError={contextErrors[post.postId]}
+
                 expandedCollocs={expandedCollocs}
-                reviewRevealed={Boolean(reviewRevealed[post.postId])}
+
+                reviewRevealed={Boolean(
+                  reviewRevealed[post.postId],
+                )}
+
                 pickedOption={choiceAnswers[post.postId]}
-                fillInputValue={fillInputs[post.postId] || ''}
+
+                fillInputValue={
+                  fillInputs[post.postId] || ''
+                }
+
                 fillSubmitted={fillSubmitted[post.postId]}
+
                 mistakePickedIdx={mistakeAnswers[post.postId]}
+
                 audioRate={audioRates[post.postId] || 1.0}
-                audioTarget={audioTargets[post.postId] || 'word'}
-                isSpeakingThis={repeatActive && activeAudioPostId === post.postId}
+
+                audioTarget={
+                  audioTargets[post.postId] || 'word'
+                }
+
+                isSpeakingThis={
+                  repeatActive &&
+                  activeAudioPostId === post.postId
+                }
+
                 ratingStatus={ratingStatus[post.postId]}
-                isRatingBusy={Boolean(ratingBusy[post.postId])}
+
+                isRatingBusy={Boolean(
+                  ratingBusy[post.postId],
+                )}
+
                 feedbackBanner={feedbackBanner[post.postId]}
+
                 onToggleSpoiler={handleToggleSpoiler}
                 onToggleContextVi={handleToggleContextVi}
                 onRegenerateContext={handleRegenerateContext}
@@ -529,27 +1067,56 @@ export const NewsfeedView: React.FC = () => {
             );
           })}
 
+          {/* END OF FEED */}
+
           {exhausted ? (
             <section className="card feed-end-card">
-              <div className="feed-end-title">🎉 Bạn đã xem hết {posts.length} bài hợp lệ trong vòng này</div>
+
+              <div className="feed-end-title">
+                🎉 Bạn đã xem hết {posts.length} bài hợp lệ trong vòng này
+              </div>
+
               <p className="small muted">
                 Toàn bộ trạng thái FSRS và từ đã ghim được giữ nguyên. Làm mới để trộn một vòng khám phá mới.
               </p>
-              <button type="button" className="btn primary" onClick={handleRefresh}>
+
+              <button
+                type="button"
+                className="btn primary"
+                onClick={handleRefresh}
+              >
                 ↻ Làm mới vòng mới
               </button>
+
             </section>
           ) : (
-            <div ref={sentinelRef} className="feed-load-more">
-              <button type="button" className="btn" onClick={loadMore}>
+
+            /* LOAD MORE */
+
+            <div
+              ref={sentinelRef}
+              className="feed-load-more"
+            >
+              <button
+                type="button"
+                className="btn"
+                onClick={loadMore}
+              >
                 Tải thêm bài trên Bảng Tin
               </button>
             </div>
           )}
+
         </div>
       )}
 
-      <AudioRepeatPopover anchor={popover} onClose={closePopover} />
+      {/* AUDIO REPEAT POPOVER */}
+
+      <AudioRepeatPopover
+        anchor={popover}
+        onClose={closePopover}
+      />
+
     </div>
   );
 };

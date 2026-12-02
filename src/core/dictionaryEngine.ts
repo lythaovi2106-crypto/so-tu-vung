@@ -1,5 +1,6 @@
+
 /**
- * Universal Dictionary Engine 2.0
+ * Universal Dictionary Engine 2.1
  * Shared by React Views and Legacy DOM Views.
  *
  * Responsibilities:
@@ -84,6 +85,17 @@ export interface DictionaryPayload {
   sentence?: string;
 }
 
+type LookupContext = {
+  selectedText: string;
+  lemma: string;
+  sentence: string;
+  paragraph: string;
+  sourceModule: string;
+  isPhrase: boolean;
+};
+
+type PartialDictionaryPayload = Partial<DictionaryPayload>;
+
 /* =========================================================
    2. TEXT NORMALIZATION
 ========================================================= */
@@ -140,18 +152,13 @@ function uniqueObjects<T>(
   return result;
 }
 
+function asArray<T = any>(value: unknown): T[] {
+  return Array.isArray(value) ? value as T[] : [];
+}
+
 /* =========================================================
    3. ENGLISH LEMMATIZER
 ========================================================= */
-
-/**
- * A lightweight rule-based lemmatizer.
- *
- * This is intentionally conservative:
- * - Handles common irregular verbs and nouns.
- * - Handles common -ing, -ed, -ies and plural forms.
- * - Does not attempt to replace a full NLP lemmatization model.
- */
 
 const IRREGULAR_LEMMAS: Record<string, string> = {
   // Nouns
@@ -256,10 +263,7 @@ const IRREGULAR_LEMMAS: Record<string, string> = {
   worn: 'wear',
 
   // -ing forms with silent e or spelling changes
-  taking: 'take',
-  making: 'make',
   giving: 'give',
-  having: 'have',
   coming: 'come',
   writing: 'write',
   using: 'use',
@@ -323,6 +327,7 @@ export function lemmatizeEnglish(raw: string): string {
   if (!clean || /\s/.test(clean)) return clean;
 
   const irregular = IRREGULAR_LEMMAS[clean];
+
   if (irregular) return irregular;
 
   if (UNCHANGED_WORDS.has(clean)) return clean;
@@ -337,12 +342,12 @@ export function lemmatizeEnglish(raw: string): string {
     return clean.slice(0, -3) + 'y';
   }
 
-  // watched -> watch; boxes -> box
+  // watches -> watch; boxes -> box
   if (/(ches|shes|sses|xes|zes)$/.test(clean) && clean.length > 4) {
     return clean.slice(0, -2);
   }
 
-  // stopped -> stop; running -> run
+  // running -> run; making -> make
   if (clean.endsWith('ing') && clean.length > 5) {
     let stem = clean.slice(0, -3);
 
@@ -357,7 +362,7 @@ export function lemmatizeEnglish(raw: string): string {
     return stem;
   }
 
-  // stopped -> stop; studied is already handled above
+  // watched -> watch; stopped -> stop
   if (clean.endsWith('ed') && clean.length > 4) {
     let stem = clean.slice(0, -2);
 
@@ -365,14 +370,20 @@ export function lemmatizeEnglish(raw: string): string {
       stem = stem.slice(0, -1);
     }
 
-    // loved -> love; used -> use
-    if (clean.endsWith('d') && !stem.endsWith('e')) {
-      const silentEForms = new Set([
-        'lov', 'us', 'liv', 'mov', 'hop', 'clos',
-        'decid', 'creat', 'ag',
-      ]);
+    const silentEForms = new Set([
+      'lov',
+      'us',
+      'liv',
+      'mov',
+      'hop',
+      'clos',
+      'decid',
+      'creat',
+      'ag',
+    ]);
 
-      if (silentEForms.has(stem)) stem += 'e';
+    if (silentEForms.has(stem)) {
+      stem += 'e';
     }
 
     return stem;
@@ -440,7 +451,6 @@ function readCache(key: string): DictionaryPayload | null {
 
     const parsed = JSON.parse(raw);
 
-    // Support the cache format used by this engine version.
     if (!isUsablePayload(parsed)) return null;
 
     return parsed as DictionaryPayload;
@@ -466,13 +476,20 @@ function writeCache(key: string, value: DictionaryPayload): void {
 function isUsablePayload(value: any): boolean {
   if (!value || typeof value !== 'object') return false;
 
-  const hasHeadword = typeof value.headword === 'string' && !!value.headword.trim();
-  const hasMeaning = typeof value.contextualMeaning === 'string'
-    && !!value.contextualMeaning.trim();
+  const hasHeadword =
+    typeof value.headword === 'string' &&
+    !!value.headword.trim();
 
-  const hasVietnameseMeaning = Array.isArray(value.viMeanings)
-    && value.viMeanings.some((item: any) =>
-      typeof item?.meaning === 'string' && !!item.meaning.trim(),
+  const hasMeaning =
+    typeof value.contextualMeaning === 'string' &&
+    !!value.contextualMeaning.trim();
+
+  const hasVietnameseMeaning =
+    Array.isArray(value.viMeanings) &&
+    value.viMeanings.some(
+      (item: any) =>
+        typeof item?.meaning === 'string' &&
+        !!item.meaning.trim(),
     );
 
   return hasHeadword && (hasMeaning || hasVietnameseMeaning);
@@ -480,113 +497,117 @@ function isUsablePayload(value: any): boolean {
 
 function normalizeAIResult(
   raw: any,
-  ctx: {
-    selectedText: string;
-    lemma: string;
-    sentence: string;
-    sourceModule: string;
-    isPhrase: boolean;
-  },
-  freeDict: Partial<DictionaryPayload> | null,
-  localCard: Partial<DictionaryPayload> | null,
+  ctx: Pick<
+    LookupContext,
+    'selectedText' | 'lemma' | 'sentence' | 'sourceModule' | 'isPhrase'
+  >,
+  freeDict: PartialDictionaryPayload | null,
+  localCard: PartialDictionaryPayload | null,
 ): DictionaryPayload | null {
   if (!isUsablePayload(raw)) return null;
 
-  const viMeanings: DictionaryMeaning[] = Array.isArray(raw.viMeanings)
-    ? raw.viMeanings
-        .filter((item: any) =>
-          item && typeof item.meaning === 'string' && item.meaning.trim(),
-        )
-        .map((item: any) => ({
-          meaning: cleanString(item.meaning),
-          pos: cleanString(item.pos),
-          isContextMatch: Boolean(item.isContextMatch),
-        }))
-        .slice(0, 10)
-    : [];
+  const viMeanings: DictionaryMeaning[] = asArray<any>(raw.viMeanings)
+    .filter(
+      item =>
+        item &&
+        typeof item.meaning === 'string' &&
+        item.meaning.trim(),
+    )
+    .map(item => ({
+      meaning: cleanString(item.meaning),
+      pos: cleanString(item.pos),
+      isContextMatch: Boolean(item.isContextMatch),
+    }))
+    .slice(0, 10);
 
-  const contextualMeaning = cleanString(raw.contextualMeaning)
-    || viMeanings.find(item => item.isContextMatch)?.meaning
-    || viMeanings[0]?.meaning
-    || '';
+  const contextualMeaning =
+    cleanString(raw.contextualMeaning) ||
+    viMeanings.find(item => item.isContextMatch)?.meaning ||
+    viMeanings[0]?.meaning ||
+    '';
 
   if (!contextualMeaning) return null;
 
-  const examples: DictionaryExample[] = Array.isArray(raw.examples)
-    ? raw.examples
-        .filter((item: any) =>
-          item && typeof item.en === 'string' && item.en.trim(),
-        )
-        .map((item: any) => ({
-          en: cleanString(item.en),
-          vi: cleanString(item.vi),
-        }))
-        .slice(0, 8)
-    : [];
+  const examples: DictionaryExample[] = asArray<any>(raw.examples)
+    .filter(
+      item =>
+        item &&
+        typeof item.en === 'string' &&
+        item.en.trim(),
+    )
+    .map(item => ({
+      en: cleanString(item.en),
+      vi: cleanString(item.vi),
+    }))
+    .slice(0, 8);
 
-  const collocations: DictionaryCollocation[] = Array.isArray(raw.collocations)
-    ? raw.collocations
-        .filter((item: any) =>
-          item && typeof item.en === 'string' && item.en.trim(),
-        )
-        .map((item: any) => ({
-          en: cleanString(item.en),
-          vi: cleanString(item.vi),
-        }))
-        .slice(0, 12)
-    : [];
+  const collocations: DictionaryCollocation[] = asArray<any>(
+    raw.collocations,
+  )
+    .filter(item => item && typeof item.en === 'string' && item.en.trim())
+    .map(item => ({
+      en: cleanString(item.en),
+      vi: cleanString(item.vi),
+    }))
+    .slice(0, 12);
 
-  const wordFamily: DictionaryFamily[] = Array.isArray(raw.wordFamily)
-    ? raw.wordFamily
-        .filter((item: any) =>
-          item && typeof item.w === 'string' && item.w.trim(),
-        )
-        .map((item: any) => ({
-          w: cleanString(item.w),
-          pos: cleanString(item.pos),
-          vi: cleanString(item.vi),
-        }))
-        .slice(0, 12)
-    : [];
+  const wordFamily: DictionaryFamily[] = asArray<any>(raw.wordFamily)
+    .filter(item => item && typeof item.w === 'string' && item.w.trim())
+    .map(item => ({
+      w: cleanString(item.w),
+      pos: cleanString(item.pos),
+      vi: cleanString(item.vi),
+    }))
+    .slice(0, 12);
 
-  const commonMistakes: DictionaryMistake[] = Array.isArray(raw.commonMistakes)
-    ? raw.commonMistakes
-        .filter((item: any) =>
-          item && typeof item.wrong === 'string' && typeof item.right === 'string',
-        )
-        .map((item: any) => ({
-          wrong: cleanString(item.wrong),
-          right: cleanString(item.right),
-          why: cleanString(item.why),
-        }))
-        .slice(0, 8)
-    : [];
+  const commonMistakes: DictionaryMistake[] = asArray<any>(
+    raw.commonMistakes,
+  )
+    .filter(
+      item =>
+        item &&
+        typeof item.wrong === 'string' &&
+        typeof item.right === 'string',
+    )
+    .map(item => ({
+      wrong: cleanString(item.wrong),
+      right: cleanString(item.right),
+      why: cleanString(item.why),
+    }))
+    .slice(0, 8);
 
-  const phrasalOrIdioms = Array.isArray(raw.phrasalOrIdioms)
-    ? raw.phrasalOrIdioms
-        .filter((item: any) =>
-          item && typeof item.phrase === 'string' && item.phrase.trim(),
-        )
-        .map((item: any) => ({
-          phrase: cleanString(item.phrase),
-          vi: cleanString(item.vi),
-        }))
-        .slice(0, 10)
-    : [];
+  const phrasalOrIdioms = asArray<any>(raw.phrasalOrIdioms)
+    .filter(
+      item =>
+        item &&
+        typeof item.phrase === 'string' &&
+        item.phrase.trim(),
+    )
+    .map(item => ({
+      phrase: cleanString(item.phrase),
+      vi: cleanString(item.vi),
+    }))
+    .slice(0, 10);
 
   return {
     headword: cleanString(raw.headword) || ctx.lemma || ctx.selectedText,
     lemma: cleanString(raw.lemma) || ctx.lemma,
-    isPhrase: typeof raw.isPhrase === 'boolean' ? raw.isPhrase : ctx.isPhrase,
+
+    isPhrase:
+      typeof raw.isPhrase === 'boolean'
+        ? raw.isPhrase
+        : ctx.isPhrase,
+
     phraseSuggestion: cleanString(raw.phraseSuggestion),
 
     ipa: cleanString(raw.ipa) || freeDict?.ipa || localCard?.ipa || '',
     ipaUs: cleanString(raw.ipaUs) || freeDict?.ipaUs || localCard?.ipaUs || '',
 
-    posInContext: cleanString(raw.posInContext)
-      || freeDict?.posInContext
-      || localCard?.posInContext
-      || '',
+    posInContext:
+      cleanString(raw.posInContext) ||
+      freeDict?.posInContext ||
+      localCard?.posInContext ||
+      '',
 
     grammarRole: cleanString(raw.grammarRole),
     cefr: cleanString(raw.cefr),
@@ -595,7 +616,11 @@ function normalizeAIResult(
     contextExplanation: cleanString(raw.contextExplanation),
     usageWarning: cleanString(raw.usageWarning),
 
-    defEn: cleanString(raw.defEn) || freeDict?.defEn || localCard?.defEn || '',
+    defEn:
+      cleanString(raw.defEn) ||
+      freeDict?.defEn ||
+      localCard?.defEn ||
+      '',
 
     viMeanings: viMeanings.length
       ? viMeanings
@@ -605,20 +630,32 @@ function normalizeAIResult(
           isContextMatch: true,
         }],
 
-    examples: examples.length ? examples : freeDict?.examples || [],
+    examples: examples.length
+      ? examples
+      : freeDict?.examples || [],
 
-    collocations,
+    collocations: collocations.length
+      ? collocations
+      : localCard?.collocations || [],
+
     phrasalOrIdioms,
 
     synonyms: uniqueStrings(
-      Array.isArray(raw.synonyms) ? raw.synonyms : freeDict?.synonyms || [],
+      Array.isArray(raw.synonyms)
+        ? raw.synonyms
+        : freeDict?.synonyms || [],
     ),
 
     antonyms: uniqueStrings(
-      Array.isArray(raw.antonyms) ? raw.antonyms : freeDict?.antonyms || [],
+      Array.isArray(raw.antonyms)
+        ? raw.antonyms
+        : freeDict?.antonyms || [],
     ),
 
-    wordFamily,
+    wordFamily: wordFamily.length
+      ? wordFamily
+      : localCard?.wordFamily || [],
+
     commonMistakes,
 
     sourceModule: ctx.sourceModule,
@@ -630,17 +667,9 @@ function normalizeAIResult(
    6. FREE ENGLISH DICTIONARY FALLBACK
 ========================================================= */
 
-/**
- * dictionaryapi.dev provides English definitions.
- *
- * Important:
- * Its definitions are NOT Vietnamese translations.
- * They are stored in defEn, never in viMeanings.
- */
-
 async function fetchFreeDictionaryFallback(
   query: string,
-): Promise<Partial<DictionaryPayload> | null> {
+): Promise<PartialDictionaryPayload | null> {
   const candidates = uniqueStrings([
     query.toLowerCase(),
     lemmatizeEnglish(query),
@@ -650,9 +679,10 @@ async function fetchFreeDictionaryFallback(
     if (!term || /\s/.test(term)) continue;
 
     try {
-      const controller = typeof AbortController !== 'undefined'
-        ? new AbortController()
-        : null;
+      const controller =
+        typeof AbortController !== 'undefined'
+          ? new AbortController()
+          : null;
 
       const timeout = controller
         ? setTimeout(() => controller.abort(), 6000)
@@ -663,7 +693,9 @@ async function fetchFreeDictionaryFallback(
       try {
         response = await fetch(
           `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(term)}`,
-          controller ? { signal: controller.signal } : undefined,
+          controller
+            ? { signal: controller.signal }
+            : undefined,
         );
       } finally {
         if (timeout) clearTimeout(timeout);
@@ -680,16 +712,18 @@ async function fetchFreeDictionaryFallback(
         ? entry.phonetics
         : [];
 
-      const ukPhon = phonetics.find(
-        item => item?.text && /uk/i.test(item?.audio || ''),
-      )?.text
-        || phonetics.find(item => item?.text)?.text
-        || entry.phonetic
-        || '';
+      const ukPhon =
+        phonetics.find(
+          item => item?.text && /uk/i.test(item?.audio || ''),
+        )?.text ||
+        phonetics.find(item => item?.text)?.text ||
+        entry.phonetic ||
+        '';
 
-      const usPhon = phonetics.find(
-        item => item?.text && /us/i.test(item?.audio || ''),
-      )?.text || '';
+      const usPhon =
+        phonetics.find(
+          item => item?.text && /us/i.test(item?.audio || ''),
+        )?.text || '';
 
       const meanings: any[] = Array.isArray(entry.meanings)
         ? entry.meanings
@@ -704,11 +738,15 @@ async function fetchFreeDictionaryFallback(
 
       for (const meaning of meanings) {
         for (const synonym of meaning.synonyms || []) {
-          if (typeof synonym === 'string') synonyms.add(synonym);
+          if (typeof synonym === 'string') {
+            synonyms.add(synonym);
+          }
         }
 
         for (const antonym of meaning.antonyms || []) {
-          if (typeof antonym === 'string') antonyms.add(antonym);
+          if (typeof antonym === 'string') {
+            antonyms.add(antonym);
+          }
         }
 
         for (const definition of (meaning.definitions || []).slice(0, 3)) {
@@ -720,11 +758,15 @@ async function fetchFreeDictionaryFallback(
           }
 
           for (const synonym of definition.synonyms || []) {
-            if (typeof synonym === 'string') synonyms.add(synonym);
+            if (typeof synonym === 'string') {
+              synonyms.add(synonym);
+            }
           }
 
           for (const antonym of definition.antonyms || []) {
-            if (typeof antonym === 'string') antonyms.add(antonym);
+            if (typeof antonym === 'string') {
+              antonyms.add(antonym);
+            }
           }
         }
       }
@@ -741,7 +783,7 @@ async function fetchFreeDictionaryFallback(
 
         defEn: String(firstDefinition?.definition || ''),
 
-        // Deliberately empty: these are English definitions, not Vietnamese.
+        // English definitions are not Vietnamese translations.
         contextualMeaning: '',
         viMeanings: [],
 
@@ -754,7 +796,7 @@ async function fetchFreeDictionaryFallback(
         antonyms: [...antonyms].slice(0, 8),
       };
     } catch {
-      // Try the next candidate.
+      // Try next candidate.
     }
   }
 
@@ -769,7 +811,7 @@ function getLocalCardPayload(
   selectedText: string,
   lemma: string,
   isPhrase: boolean,
-): Partial<DictionaryPayload> | null {
+): PartialDictionaryPayload | null {
   const existing = findByWord(selectedText) || findByWord(lemma);
 
   if (!existing) return null;
@@ -804,8 +846,10 @@ function getLocalCardPayload(
     cefr: existing.cefr || '',
 
     contextualMeaning: existing.vi || '',
-    contextExplanation: existing.explain
-      || 'Từ này đã có sẵn trong Sổ từ vựng của bạn.',
+
+    contextExplanation:
+      existing.explain ||
+      'Từ này đã có sẵn trong Sổ từ vựng của bạn.',
 
     defEn: existing.def_en || '',
 
@@ -835,11 +879,13 @@ function buildDictionaryPrompt(ctx: {
   sentence: string;
   paragraph: string;
   isPhrase: boolean;
-  freeDict: Partial<DictionaryPayload> | null;
-  localCard: Partial<DictionaryPayload> | null;
+  freeDict: PartialDictionaryPayload | null;
+  localCard: PartialDictionaryPayload | null;
 }): string {
   const selectedText = JSON.stringify(ctx.selectedText);
-  const sentence = JSON.stringify(ctx.sentence || '(no surrounding sentence)');
+  const sentence = JSON.stringify(
+    ctx.sentence || '(no surrounding sentence)',
+  );
   const paragraph = JSON.stringify(ctx.paragraph.slice(0, 700));
 
   const reference = ctx.freeDict
@@ -988,7 +1034,73 @@ function emptyPayload(
 }
 
 /* =========================================================
-   10. UNIVERSAL LOOKUP
+   10. FALLBACK RESULT
+========================================================= */
+
+function buildFallbackResult(
+  fallbackSource: PartialDictionaryPayload,
+  ctx: LookupContext,
+): DictionaryPayload {
+  const headword =
+    fallbackSource.headword ||
+    ctx.lemma ||
+    ctx.selectedText;
+
+  return {
+    headword,
+    lemma: fallbackSource.lemma || ctx.lemma || ctx.selectedText,
+
+    isPhrase: Boolean(
+      fallbackSource.isPhrase ?? ctx.isPhrase,
+    ),
+
+    phraseSuggestion: fallbackSource.phraseSuggestion || '',
+
+    ipa: fallbackSource.ipa || '',
+    ipaUs: fallbackSource.ipaUs || '',
+
+    posInContext: fallbackSource.posInContext || '',
+
+    grammarRole:
+      norm(ctx.selectedText) !== norm(headword)
+        ? `Dạng biến thể của “${headword}”`
+        : '',
+
+    cefr: fallbackSource.cefr || '',
+
+    contextualMeaning: fallbackSource.contextualMeaning || '',
+
+    contextExplanation:
+      fallbackSource.contextExplanation ||
+      (
+        fallbackSource.defEn
+          ? 'Đây là định nghĩa tiếng Anh từ từ điển. Chưa có bản dịch tiếng Việt theo ngữ cảnh.'
+          : 'Đây là dữ liệu đã lưu trong Sổ từ vựng.'
+      ),
+
+    usageWarning: fallbackSource.usageWarning || '',
+
+    defEn: fallbackSource.defEn || '',
+
+    viMeanings: fallbackSource.viMeanings || [],
+    examples: fallbackSource.examples || [],
+
+    collocations: fallbackSource.collocations || [],
+    phrasalOrIdioms: fallbackSource.phrasalOrIdioms || [],
+
+    synonyms: fallbackSource.synonyms || [],
+    antonyms: fallbackSource.antonyms || [],
+
+    wordFamily: fallbackSource.wordFamily || [],
+    commonMistakes: fallbackSource.commonMistakes || [],
+
+    sourceModule: ctx.sourceModule,
+    sentence: ctx.sentence,
+  };
+}
+
+/* =========================================================
+   11. UNIVERSAL LOOKUP
 ========================================================= */
 
 export async function lookup(ctx: {
@@ -1002,17 +1114,35 @@ export async function lookup(ctx: {
   const cleanText = cleanSelectedText(ctx.selectedText);
 
   if (!cleanText) {
-    return emptyPayload('', '', false, '', ctx.sourceModule || '');
+    return emptyPayload(
+      '',
+      '',
+      false,
+      '',
+      ctx.sourceModule || '',
+    );
   }
 
   const baseLemma = cleanSelectedText(
-    ctx.lemma || lemmatizeEnglish(cleanText) || cleanText,
+    ctx.lemma ||
+    lemmatizeEnglish(cleanText) ||
+    cleanText,
   );
 
   const sentence = cleanString(ctx.sentence);
   const paragraph = cleanString(ctx.paragraph);
   const sourceModule = cleanString(ctx.sourceModule);
+
   const isPhrase = /\s/.test(cleanText);
+
+  const lookupContext: LookupContext = {
+    selectedText: cleanText,
+    lemma: baseLemma,
+    sentence,
+    paragraph,
+    sourceModule,
+    isPhrase,
+  };
 
   const cacheKey = getCacheKey({
     selectedText: cleanText,
@@ -1024,6 +1154,7 @@ export async function lookup(ctx: {
 
   // Layer 1: Cache
   const cached = readCache(cacheKey);
+
   if (cached) return cached;
 
   // Layer 2: Local notebook
@@ -1033,8 +1164,7 @@ export async function lookup(ctx: {
     isPhrase,
   );
 
-  // Layer 3: External English dictionary.
-  // Start immediately so it can run alongside the AI request.
+  // Layer 3: External English dictionary
   const freeDictPromise = isPhrase
     ? Promise.resolve(null)
     : fetchFreeDictionaryFallback(cleanText);
@@ -1060,12 +1190,19 @@ export async function lookup(ctx: {
         freeDictPromise,
       ]);
 
-      const freeDict = freeDictResult.status === 'fulfilled'
-        ? freeDictResult.value
-        : null;
+      const freeDict =
+        freeDictResult.status === 'fulfilled'
+          ? freeDictResult.value
+          : null;
 
       if (aiResult.status === 'fulfilled') {
-        const parsed = parseJSON<any>(aiResult.value.text);
+        let parsed: any = null;
+
+        try {
+          parsed = parseJSON<any>(aiResult.value.text);
+        } catch {
+          parsed = null;
+        }
 
         const result = normalizeAIResult(
           parsed,
@@ -1086,7 +1223,7 @@ export async function lookup(ctx: {
         }
       }
     } catch {
-      // Continue to local and dictionary fallback.
+      // Continue to fallback.
     }
   }
 
@@ -1097,52 +1234,10 @@ export async function lookup(ctx: {
   const fallbackSource = localCard || freeDict;
 
   if (fallbackSource) {
-    const result: DictionaryPayload = {
-      headword: fallbackSource.headword || baseLemma || cleanText,
-      lemma: fallbackSource.lemma || baseLemma || cleanText,
-      isPhrase: Boolean(fallbackSource.isPhrase ?? isPhrase),
-
-      phraseSuggestion: fallbackSource.phraseSuggestion || '',
-
-      ipa: fallbackSource.ipa || '',
-      ipaUs: fallbackSource.ipaUs || '',
-
-      posInContext: fallbackSource.posInContext || '',
-
-      grammarRole: cleanText.toLowerCase()
-        !== String(fallbackSource.headword || baseLemma).toLowerCase()
-          ? `Dạng biến thể của “${fallbackSource.headword || baseLemma}”`
-          : '',
-
-      cefr: fallbackSource.cefr || '',
-
-      contextualMeaning: fallbackSource.contextualMeaning || '',
-
-      contextExplanation: fallbackSource.contextExplanation
-        || (
-          fallbackSource.defEn
-            ? 'Đây là định nghĩa tiếng Anh từ từ điển. Chưa có bản dịch tiếng Việt theo ngữ cảnh.'
-            : 'Đây là dữ liệu đã lưu trong Sổ từ vựng.'
-        ),
-
-      defEn: fallbackSource.defEn || '',
-
-      viMeanings: fallbackSource.viMeanings || [],
-      examples: fallbackSource.examples || [],
-      collocations: fallbackSource.collocations || [],
-      phrasalOrIdioms: fallbackSource.phrasalOrIdioms || [],
-
-      synonyms: fallbackSource.synonyms || [],
-      antonyms: fallbackSource.antonyms || [],
-
-      wordFamily: fallbackSource.wordFamily || [],
-      commonMistakes: fallbackSource.commonMistakes || [],
-
-      sourceModule,
-      sentence,
-    };
-
-    return result;
+    return buildFallbackResult(
+      fallbackSource,
+      lookupContext,
+    );
   }
 
   return emptyPayload(
@@ -1155,7 +1250,7 @@ export async function lookup(ctx: {
 }
 
 /* =========================================================
-   11. NOTEBOOK MERGE HELPERS
+   12. NOTEBOOK MERGE HELPERS
 ========================================================= */
 
 function mergeSenses(
@@ -1192,10 +1287,19 @@ function mergeCollocations<T extends { en: string; vi: string }>(
 }
 
 /* =========================================================
-   12. SAVE TO NOTEBOOK
+   13. NOTEBOOK SAVE HELPERS
 ========================================================= */
 
-export async function mergeIntoNotebook(
+function emptyMemory(): WordItem['memory'] {
+  return {
+    sound: '',
+    story: '',
+    roots: '',
+    confuse: '',
+  };
+}
+
+function createNewWord(
   entry: DictionaryPayload,
   opts?: {
     deck?: string;
@@ -1204,17 +1308,8 @@ export async function mergeIntoNotebook(
     pinned?: boolean;
     sourceModule?: string;
   },
-): Promise<WordItem> {
+): WordItem {
   const text = cleanSelectedText(entry.headword || entry.lemma);
-
-  if (!text) {
-    throw new Error('Không có từ hợp lệ để lưu vào Sổ từ vựng.');
-  }
-
-  const lemma = cleanSelectedText(entry.lemma || text);
-
-  const existing = findByWord(text) || findByWord(lemma);
-
   const meanings = Array.isArray(entry.viMeanings)
     ? entry.viMeanings
     : [];
@@ -1236,24 +1331,43 @@ export async function mergeIntoNotebook(
     }));
 
   const newCollocations = Array.isArray(entry.collocations)
-    ? entry.collocations.filter(item => cleanString(item.en))
+    ? entry.collocations
+        .filter(item => cleanString(item.en))
+        .map(item => ({
+          en: cleanString(item.en),
+          vi: cleanString(item.vi),
+        }))
     : [];
 
   const newWordFamily = Array.isArray(entry.wordFamily)
-    ? entry.wordFamily.filter(item => cleanString(item.w))
+    ? entry.wordFamily
+        .filter(item => cleanString(item.w))
+        .map(item => ({
+          w: cleanString(item.w),
+          pos: cleanString(item.pos),
+          vi: cleanString(item.vi),
+        }))
     : [];
 
   const newMistakes = Array.isArray(entry.commonMistakes)
-    ? entry.commonMistakes.filter(item =>
-        cleanString(item.wrong) && cleanString(item.right),
-      )
+    ? entry.commonMistakes
+        .filter(item =>
+          cleanString(item.wrong) &&
+          cleanString(item.right),
+        )
+        .map(item => ({
+          wrong: cleanString(item.wrong),
+          right: cleanString(item.right),
+          why: cleanString(item.why),
+        }))
     : [];
 
-  const timestamp = now();
+  const newExamplesList = newExamples;
 
+  const timestamp = now();
   const defaultDeck = S.profile.decks?.[0]?.id || 'all';
 
-  const newWord: WordItem = {
+  return {
     id: rid(),
     type: entry.isPhrase ? 'phrase' : 'word',
     v: 2,
@@ -1272,14 +1386,19 @@ export async function mergeIntoNotebook(
     def_en: entry.defEn || '',
     core: '',
 
-    vi: entry.contextualMeaning
-      || meanings[0]?.meaning
-      || '',
+    vi:
+      entry.contextualMeaning ||
+      meanings[0]?.meaning ||
+      '',
 
     suggest: [],
 
-    example: newExamples[0]?.en || entry.sentence || '',
-    example_vi: newExamples[0]?.vi || '',
+    example:
+      newExamplesList[0]?.en ||
+      entry.sentence ||
+      '',
+
+    example_vi: newExamplesList[0]?.vi || '',
 
     senses: newSenses,
 
@@ -1306,7 +1425,7 @@ export async function mergeIntoNotebook(
     structure: '',
     variations: [],
 
-    examples: newExamples,
+    examples: newExamplesList,
 
     gkind: '',
     explain: entry.contextExplanation || '',
@@ -1325,7 +1444,7 @@ export async function mergeIntoNotebook(
 
     context: entry.sentence || '',
 
-    memory: {},
+    memory: emptyMemory(),
 
     note: opts?.note || '',
     mysentence: opts?.mysentence || '',
@@ -1342,6 +1461,38 @@ export async function mergeIntoNotebook(
 
     srs: FSRS.blank(),
   };
+}
+
+/* =========================================================
+   14. SAVE TO NOTEBOOK
+========================================================= */
+
+export async function mergeIntoNotebook(
+  entry: DictionaryPayload,
+  opts?: {
+    deck?: string;
+    note?: string;
+    mysentence?: string;
+    pinned?: boolean;
+    sourceModule?: string;
+  },
+): Promise<WordItem> {
+  const text = cleanSelectedText(entry.headword || entry.lemma);
+
+  if (!text) {
+    throw new Error(
+      'Không có từ hợp lệ để lưu vào Sổ từ vựng.',
+    );
+  }
+
+  const lemma = cleanSelectedText(entry.lemma || text);
+
+  const existing =
+    findByWord(text) ||
+    findByWord(lemma);
+
+  const newWord = createNewWord(entry, opts);
+  const timestamp = now();
 
   // Existing card: update dictionary data but preserve learner progress.
   if (existing) {
@@ -1421,15 +1572,15 @@ export async function mergeIntoNotebook(
       // Pinning is additive; never silently unpin.
       starred: Boolean(existing.starred || opts?.pinned),
 
-      // Preserve the original FSRS state, review history and schedule.
+      // Preserve original FSRS state and review schedule.
       srs: existing.srs,
 
       // Preserve all existing personal learning data.
       enc: existing.enc,
       asp: existing.asp,
-      memory: existing.memory,
+      memory: existing.memory || emptyMemory(),
 
-      // Preserve original creation date and update modification date.
+      // Preserve original creation date.
       created: existing.created,
       upd: timestamp,
     };
@@ -1447,13 +1598,16 @@ export async function mergeIntoNotebook(
   // New card: create a fresh FSRS schedule.
   persistWord(newWord);
 
-  toast(`Đã lưu “${text}” vào Sổ từ vựng!`, 'ok');
+  toast(
+    `Đã lưu “${text}” vào Sổ từ vựng!`,
+    'ok',
+  );
 
   return newWord;
 }
 
 /* =========================================================
-   13. SELECTION API
+   15. SELECTION API
 ========================================================= */
 
 export async function processSelection(
