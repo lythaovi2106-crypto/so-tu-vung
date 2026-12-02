@@ -484,3 +484,52 @@ export interface RepeatSessionState {
   currentRate: number;
   sentenceIdx?: number;
 }
+
+/* ================= Universal Dictionary Types ================= */
+
+/**
+ * Ngữ cảnh được truyền từ vùng người dùng chọn từ
+ * đến Universal Dictionary Engine.
+ */
+export interface DictionarySelectionContext {
+  selectedText: string;
+
+  /** Câu chứa từ được chọn */
+  sentence: string;
+
+  /** Đoạn văn chứa câu được chọn */
+  paragraph: string;
+
+  /** Nguồn nội dung: feed, reading, grammar, library... */
+  sourceModule: string;
+
+  /** Vị trí vùng chọn trên màn hình */
+  rect?: {
+    top: number;
+    left: number;
+    bottom: number;
+    right: number;
+    width?: number;
+    height?: number;
+  };
+}
+
+/**
+ * Thông tin đầu vào cho Dictionary Engine.
+ */
+export interface DictionaryLookupContext {
+  selectedText: string;
+  sentence?: string;
+  paragraph?: string;
+  sourceModule?: string;
+}
+
+/**
+ * Trạng thái lưu từ sau khi tra cứu.
+ */
+export type DictionarySaveStatus =
+  | 'idle'
+  | 'saving'
+  | 'saved'
+  | 'updated'
+  | 'error';

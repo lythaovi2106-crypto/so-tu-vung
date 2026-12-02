@@ -1,3 +1,4 @@
+
 import { GK, GK_ORDER, ITEM_TYPES } from './sampleData';
 import {
   AICFG,
@@ -8,7 +9,6 @@ import {
   addLog,
   createDeck,
   distractors,
-  ensureDeck,
   findByWord,
   makeWord,
   persistWord,
@@ -18,653 +18,1820 @@ import {
   toast,
 } from './store';
 import type { ContextPack, DeckItem, WordItem } from './types';
-import { arr, norm, now, parseJSON, phraseCore, sanitizeSvg, shortVi, shuffle, termRegex } from './utils';
+import {
+  norm,
+  now,
+  parseJSON,
+  phraseCore,
+  sanitizeSvg,
+  shortVi,
+  shuffle,
+  termRegex,
+} from './utils';
 
-export const aiOn = (): boolean => !!S.caps.sample;
+/* =========================================================
+   1. PROVIDER CONFIGURATION
+========================================================= */
+
+type AIProvider = 'gemini' | 'anthropic' | 'none';
+
+interface AIResponse {
+  text: string;
+  truncated?: boolean;
+}
+
+interface AIError {
+  code: string;
+  message: string;
+}
+
+interface AIRequestOptions {
+  tier?: string;
+  signal?: AbortSignal;
+  onText?: (text: string) => void;
+}
+
+const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
+const DEFAULT_ANTHROPIC_MODEL = 'claude-haiku-4-5';
+
+const MAX_PROMPT_LENGTH = 30000;
+
+export const aiOn = (): boolean => {
+  const config = AICFG();
+  return !!(
+    config.key &&
+    config.provider !== 'none' &&
+    S.caps.sample
+  );
+};
 
 export const aiHint = (): string =>
-  'Chưa cài AI. Vào Cài đặt → AI để dán API key (Gemini có gói miễn phí), hoặc dùng nút "Tạo bằng chatbot miễn phí".';
+  'Chưa cài AI. Vào Cài đặt → AI để nhập API key Gemini hoặc Claude.';
 
-export async function providerSample(prompt: string): Promise<{ text: string; truncated?: boolean }> {
-  const c = AICFG();
-  if (!c.key || c.provider === 'none') throw { code: 'not_available', message: 'Chưa cài AI' };
-  let r: Response;
+function makeAIError(code: string, message: string): AIError {
+  return { code, message };
+}
+
+function cleanString(value: unknown, maxLength = 10000): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, maxLength);
+}
+
+function isRecord(value: unknown): value is Record<string, any> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function safeArray<T = any>(value: unknown): T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function uniqueStrings(values: unknown[], limit = 20): string[] {
+  const result: string[] = [];
+
+  for (const value of values) {
+    const item = cleanString(value, 500);
+
+    if (!item) continue;
+
+    if (result.some(existing => norm(existing) === norm(item))) {
+      continue;
+    }
+
+    result.push(item);
+
+    if (result.length >= limit) break;
+  }
+
+  return result;
+}
+
+function parseAIJson<T = any>(text: string): T {
+  const raw = cleanString(text, 100000);
+
+  if (!raw) {
+    throw new Error('AI trả về nội dung trống.');
+  }
+
+  return parseJSON<T>(raw);
+}
+
+function providerErrorMessage(status: number, message: string): AIError {
+  if (status === 401 || status === 403) {
+    return makeAIError(
+      'invalid_key',
+      'API key không hợp lệ hoặc chưa có quyền sử dụng model này.',
+    );
+  }
+
+  if (status === 429) {
+    return makeAIError(
+      'rate_limited',
+      'AI đang bận hoặc API key đã hết hạn mức sử dụng. Em thử lại sau nhé.',
+    );
+  }
+
+  if (status === 400) {
+    return makeAIError(
+      'bad_request',
+      message || 'Yêu cầu gửi đến AI không hợp lệ.',
+    );
+  }
+
+  if (status === 404) {
+    return makeAIError(
+      'model_not_found',
+      message || 'Không tìm thấy model AI. Kiểm tra lại tên model.',
+    );
+  }
+
+  return makeAIError(
+    'provider_error',
+    message || `Dịch vụ AI trả về lỗi HTTP ${status}.`,
+  );
+}
+
+/* =========================================================
+   2. DIRECT PROVIDER REQUEST
+========================================================= */
+
+export async function providerSample(
+  prompt: string,
+  opts: {
+    signal?: AbortSignal;
+    onText?: (text: string) => void;
+  } = {},
+): Promise<AIResponse> {
+  const config = AICFG();
+
+  const provider = config.provider as AIProvider;
+  const key = cleanString(config.key, 1000);
+
+  if (!key || provider === 'none') {
+    throw makeAIError('not_available', 'Chưa cài đặt AI.');
+  }
+
+  if (provider !== 'gemini' && provider !== 'anthropic') {
+    throw makeAIError('provider_error', 'Nhà cung cấp AI không được hỗ trợ.');
+  }
+
+  const input = cleanString(prompt, MAX_PROMPT_LENGTH);
+
+  if (!input) {
+    throw makeAIError('bad_request', 'Nội dung yêu cầu đang trống.');
+  }
+
+  if (opts.signal?.aborted) {
+    throw makeAIError('aborted', 'Yêu cầu đã bị hủy.');
+  }
+
+  let response: Response;
+
   try {
-    if (c.provider === 'gemini') {
-      const model = c.model || 'gemini-flash-latest';
-      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.key },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.7, maxOutputTokens: 16384 },
-        }),
-      });
+    if (provider === 'gemini') {
+      const model = cleanString(config.model, 150) || DEFAULT_GEMINI_MODEL;
+
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: 'POST',
+          signal: opts.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [{ text: input }],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.5,
+              maxOutputTokens: 8192,
+            },
+          }),
+        },
+      );
     } else {
-      r = await fetch('https://api.anthropic.com/v1/messages', {
+      const model = cleanString(config.model, 150) || DEFAULT_ANTHROPIC_MODEL;
+
+      response = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
+        signal: opts.signal,
         headers: {
-          'content-type': 'application/json',
-          'x-api-key': c.key,
+          'Content-Type': 'application/json',
+          'x-api-key': key,
           'anthropic-version': '2023-06-01',
           'anthropic-dangerous-direct-browser-access': 'true',
         },
         body: JSON.stringify({
-          model: c.model || 'claude-haiku-5-5',
-          max_tokens: 16000,
-          messages: [{ role: 'user', content: prompt }],
+          model,
+          max_tokens: 8192,
+          messages: [
+            {
+              role: 'user',
+              content: input,
+            },
+          ],
         }),
       });
     }
-  } catch {
-    throw { code: 'provider_error', message: 'Không kết nối được tới dịch vụ AI. Kiểm tra mạng.' };
-  }
-  if (!r.ok) {
-    let msg = '';
-    try {
-      const j = await r.json();
-      msg = j.error?.message || JSON.stringify(j).slice(0, 200);
-    } catch {
-      // ignore
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      throw makeAIError('aborted', 'Yêu cầu đã bị hủy.');
     }
-    throw { code: r.status === 429 ? 'rate_limited' : 'provider_error', message: msg || 'HTTP ' + r.status };
+
+    throw makeAIError(
+      'network_error',
+      'Không kết nối được tới dịch vụ AI. Kiểm tra Internet và thử lại.',
+    );
   }
-  const j = await r.json();
-  if (c.provider === 'gemini') {
-    const cand = j.candidates?.[0];
-    const text = (cand?.content?.parts || [])
-      .filter((p: any) => !p.thought)
-      .map((p: any) => p.text || '')
-      .join('');
-    return { text, truncated: cand?.finishReason === 'MAX_TOKENS' };
+
+  let payload: any;
+
+  try {
+    payload = await response.json();
+  } catch {
+    payload = {};
   }
+
+  if (!response.ok) {
+    const message = cleanString(
+      payload?.error?.message || payload?.message,
+      300,
+    );
+
+    throw providerErrorMessage(response.status, message);
+  }
+
+  let result = '';
+  let truncated = false;
+
+  if (provider === 'gemini') {
+    const candidate = payload?.candidates?.[0];
+
+    if (candidate?.finishReason === 'SAFETY') {
+      throw makeAIError(
+        'safety_block',
+        'AI không thể xử lý nội dung này.',
+      );
+    }
+
+    const parts = safeArray(candidate?.content?.parts);
+
+    result = parts
+      .filter((part: any) => part && !part.thought)
+      .map((part: any) => cleanString(part.text))
+      .filter(Boolean)
+      .join('\n');
+
+    truncated = candidate?.finishReason === 'MAX_TOKENS';
+
+    if (!result && payload?.promptFeedback?.blockReason) {
+      throw makeAIError(
+        'safety_block',
+        'Yêu cầu bị hệ thống AI từ chối xử lý.',
+      );
+    }
+  } else {
+    result = safeArray(payload?.content)
+      .filter((block: any) => block?.type === 'text')
+      .map((block: any) => cleanString(block.text))
+      .filter(Boolean)
+      .join('\n');
+
+    truncated = payload?.stop_reason === 'max_tokens';
+  }
+
+  if (!result) {
+    throw makeAIError(
+      'empty_response',
+      'AI không trả về nội dung. Em thử lại nhé.',
+    );
+  }
+
+  opts.onText?.(result);
+
   return {
-    text: (j.content || [])
-      .filter((b: any) => b.type === 'text')
-      .map((b: any) => b.text)
-      .join(''),
-    truncated: j.stop_reason === 'max_tokens',
+    text: result,
+    truncated,
   };
 }
 
 registerProviderSample(providerSample);
 
+/* =========================================================
+   3. GEMINI MODEL DISCOVERY
+========================================================= */
+
 export async function listGeminiModels(key: string): Promise<string[]> {
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key } });
-  if (!r.ok) throw new Error('Key không hợp lệ (HTTP ' + r.status + ')');
-  const j = await r.json();
-  return (j.models || [])
-    .filter((m: any) => (m.supportedGenerationMethods || []).includes('generateContent'))
-    .map((m: any) => m.name.replace(/^models\//, ''))
-    .filter((n: string) => /gemini/i.test(n) && !/(image|tts|audio|live|embedding|veo|imagen|robotics|computer)/i.test(n));
+  const apiKey = cleanString(key, 1000);
+
+  if (!apiKey) {
+    throw new Error('API key đang trống.');
+  }
+
+  let response: Response;
+
+  try {
+    response = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
+      {
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+      },
+    );
+  } catch {
+    throw new Error('Không kết nối được tới Gemini.');
+  }
+
+  const payload = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(
+      payload?.error?.message || `Gemini HTTP ${response.status}`,
+    );
+  }
+
+  return safeArray(payload?.models)
+    .filter((model: any) =>
+      safeArray(model?.supportedGenerationMethods).includes('generateContent'),
+    )
+    .map((model: any) =>
+      cleanString(model?.name).replace(/^models\//, ''),
+    )
+    .filter((name: string) =>
+      /gemini/i.test(name) &&
+      !/(image|tts|audio|live|embedding|veo|imagen|robotics|computer)/i.test(name),
+    );
 }
 
 export function pickGeminiModel(list: string[]): string {
-  const score = (n: string) =>
-    (/flash/.test(n) ? 100 : /pro/.test(n) ? 40 : 0) -
-    (/lite/.test(n) ? 30 : 0) -
-    (/preview|exp/.test(n) ? 10 : 0) +
-    (/latest/.test(n) ? 5 : 0) +
-    (parseFloat((n.match(/(\d+(\.\d+)?)/) || [0, 0])[1] as string) || 0);
-  return [...list].sort((a, b) => score(b) - score(a))[0] || 'gemini-flash-latest';
+  const score = (name: string): number => {
+    const n = name.toLowerCase();
+
+    return (
+      (/flash/.test(n) ? 100 : /pro/.test(n) ? 40 : 0) -
+      (/lite/.test(n) ? 30 : 0) -
+      (/preview|exp/.test(n) ? 10 : 0) +
+      (/latest/.test(n) ? 5 : 0) +
+      (parseFloat((n.match(/(\d+(?:\.\d+)?)/) || [])[1] || '0') || 0)
+    );
+  };
+
+  return (
+    [...safeArray<string>(list)].sort((a, b) => score(b) - score(a))[0] ||
+    DEFAULT_GEMINI_MODEL
+  );
 }
 
-export async function askAI(prompt: string, opts: { tier?: string; signal?: AbortSignal; onText?: (t: string) => void } = {}) {
-  if (!S.caps.sample) throw { code: 'not_available', message: 'AI chưa sẵn sàng' };
+/* =========================================================
+   4. COMMON AI REQUEST
+========================================================= */
+
+export async function askAI(
+  prompt: string,
+  opts: AIRequestOptions = {},
+): Promise<AIResponse> {
+  if (!S.caps.sample) {
+    throw makeAIError('not_available', aiHint());
+  }
+
   try {
-    return await S.caps.sample(prompt, { modelTier: opts.tier || 'default', cache: false, signal: opts.signal, onText: opts.onText });
-  } catch (e: any) {
-    if (e && e.code === 'not_granted') toast('Bạn chưa cho phép trang dùng AI. Có thể bật lại khi được hỏi.', 'err');
-    else if (e && e.code === 'rate_limited') toast('AI đang bận hoặc hết lượt miễn phí, đợi một lát rồi thử lại.', 'err');
-    else if (e && e.code === 'provider_error') toast('AI báo lỗi: ' + String(e.message || '').slice(0, 160), 'err');
-    throw e;
+    return await S.caps.sample(prompt, {
+      modelTier: opts.tier || 'default',
+      cache: false,
+      signal: opts.signal,
+      onText: opts.onText,
+    });
+  } catch (error: any) {
+    const code = error?.code || 'provider_error';
+    const message = cleanString(error?.message, 300);
+
+    if (code === 'not_granted') {
+      toast('Em chưa cấp quyền sử dụng AI.', 'err');
+    } else if (code === 'rate_limited') {
+      toast('AI đang bận hoặc đã hết lượt sử dụng. Thử lại sau nhé.', 'err');
+    } else if (code === 'invalid_key') {
+      toast('API key không hợp lệ. Kiểm tra lại trong Cài đặt AI.', 'err');
+    } else if (code === 'network_error') {
+      toast('Không kết nối được AI. Kiểm tra Internet.', 'err');
+    } else if (code !== 'aborted') {
+      toast('AI báo lỗi: ' + (message || 'Không xác định').slice(0, 150), 'err');
+    }
+
+    throw error;
   }
 }
 
+/* =========================================================
+   5. VOCABULARY / PHRASE / GRAMMAR GENERATION
+========================================================= */
+
 const MEMORY_SCHEMA = `"memory": {
-   "sound": keyword method in Vietnamese: a Vietnamese word/phrase that SOUNDS like the English item, linked to its meaning in one vivid sentence ("" for grammar if unnatural),
-   "story": a 1-2 sentence vivid, concrete mini-scene in Vietnamese that pictures the meaning (dual coding),
-   "roots": morphology (prefix/root/suffix with meanings) or origin story in Vietnamese; "" if not useful,
-   "confuse": items commonly confused with it (spelling, sound, meaning, or a similar structure) and how to tell them apart, in Vietnamese; "" if none
- }`;
+  "sound": "Mẹo liên tưởng âm thanh bằng tiếng Việt; để trống nếu không tự nhiên",
+  "story": "Câu chuyện ngắn 1-2 câu bằng tiếng Việt giúp hình dung nghĩa",
+  "roots": "Tiền tố, gốc từ, hậu tố hoặc nguồn gốc; để trống nếu không hữu ích",
+  "confuse": "Các từ/cấu trúc dễ nhầm và cách phân biệt; để trống nếu không có"
+}`;
 
 const GEN_SCHEMAS: Record<string, string> = {
   word: `{
- "input": the original input line,
- "type": "word",
- "word": headword with correct spelling (fix typos; lowercase unless a proper noun; keep multi-word expressions intact),
- "pos": part of speech in English plus abbreviation, e.g. "noun (n)", "verb (v)", "adjective (adj)", "phrasal verb (phr v)",
- "ipa": British IPA between slashes, "ipa_us": American IPA between slashes,
- "syll": syllables with the stressed syllable in CAPITALS separated by dots, e.g. "BAL·co·ny",
- "cefr": one of A1..C2, "freq": "rất phổ biến" | "phổ biến" | "ít gặp",
- "register": short Vietnamese note on register and connotation, e.g. "trung tính", "trang trọng, dùng trong văn viết", "thân mật", "mang nghĩa tiêu cực",
- "vi": concise Vietnamese meaning(s) of the most important sense(s); separate with "; ",
- "def_en": a learner-friendly English definition in one full sentence, using only common words (Cobuild style, e.g. "A balcony is a small platform outside an upstairs window."),
- "core": ONLY if the word has 2+ distinct senses: the core meaning in Vietnamese that links all senses, as a concrete image (e.g. "Hình ảnh gốc: phóng một vật lên cao → launch a rocket, launch a product, launch a campaign"); otherwise "",
- "senses": 1-4 most useful senses, most frequent first, each {"vi": short Vietnamese meaning, "def_en": short English definition, "example": natural English sentence using this sense, "example_vi": Vietnamese translation},
- "suggest": exactly 3 short English clues describing the concept WITHOUT a subject and WITHOUT the word or its family members,
- "example": the best natural, short English example sentence (main sense), "example_vi": its Vietnamese translation,
- "synonyms": 2-4 synonyms or near-synonyms, "antonyms": 0-3 antonyms,
- "synonym_sentences": exactly 4 short English sentences, each containing one of the synonyms,
- "collocations": exactly 10 of the MOST frequent collocations, each {"en": collocation containing the word, "vi": Vietnamese meaning, "pat": pattern label such as "V + N", "Adj + N", "N + of + N", "Prep + N", "V + Adv", "diff": true if a word-for-word Vietnamese translation would give the WRONG English (incongruent collocation, e.g. "make a decision" not "do a decision"), "note": if diff is true, short Vietnamese note on the trap, else ""},
- "family": real word-family members, each {"w": word, "pos": "n"|"v"|"adj"|"adv", "vi": Vietnamese meaning, "example": short English sentence using it}; never merged or abbreviated; [] if none,
- "grammar": 2-4 usage patterns {"pattern": e.g. "on the balcony", "be keen ON + V-ing", "vi": short Vietnamese explanation, "example": English example},
- "mistakes": 1-3 typical errors that VIETNAMESE learners make with this word (L1 transfer, wrong preposition, wrong collocate, countable/uncountable, false friends, pronunciation), each {"wrong": the wrong English, "right": the correct English, "why": short Vietnamese reason}; [] if none,
- "related": 4-8 words that typically appear in the same TOPIC/situation (thematic associates, not synonyms),
- ${MEMORY_SCHEMA},
- "mnemonic": same text as memory.sound,
- "emoji": 1-2 emoji that picture the meaning
+  "input": "original input",
+  "type": "word",
+  "word": "headword chuẩn",
+  "pos": "noun (n) / verb (v) / adjective (adj)...",
+  "ipa": "British IPA",
+  "ipa_us": "American IPA",
+  "syll": "syllables with stressed syllable in CAPITALS",
+  "cefr": "A1|A2|B1|B2|C1|C2",
+  "freq": "rất phổ biến|phổ biến|ít gặp",
+  "register": "ghi chú sắc thái tiếng Việt",
+  "vi": "nghĩa tiếng Việt",
+  "def_en": "learner-friendly English definition",
+  "core": "hình ảnh gốc liên kết các nghĩa hoặc để trống",
+  "senses": [
+    {
+      "vi": "nghĩa",
+      "def_en": "English definition",
+      "example": "English example",
+      "example_vi": "bản dịch"
+    }
+  ],
+  "suggest": ["clue 1", "clue 2", "clue 3"],
+  "example": "best natural example",
+  "example_vi": "bản dịch",
+  "synonyms": [],
+  "antonyms": [],
+  "synonym_sentences": [],
+  "collocations": [
+    {
+      "en": "collocation",
+      "vi": "nghĩa",
+      "pat": "V + N",
+      "diff": false,
+      "note": ""
+    }
+  ],
+  "family": [
+    {
+      "w": "word family member",
+      "pos": "n|v|adj|adv",
+      "vi": "nghĩa",
+      "example": "example"
+    }
+  ],
+  "grammar": [
+    {
+      "pattern": "usage pattern",
+      "vi": "giải thích",
+      "example": "example"
+    }
+  ],
+  "mistakes": [
+    {
+      "wrong": "wrong English",
+      "right": "correct English",
+      "why": "giải thích"
+    }
+  ],
+  "related": [],
+  ${MEMORY_SCHEMA},
+  "mnemonic": "same as memory.sound",
+  "emoji": "emoji"
 }`,
   phrase: `{
- "input": the original input line,
- "type": "phrase",
- "word": the phrase / chunk / sentence pattern in its standard form (e.g. "It's high time + S + V2", "on the other hand", "look forward to + V-ing", "Would you mind + V-ing?"),
- "pos": "cụm từ" | "thành ngữ" | "cụm động từ" | "mẫu câu" | "từ nối" | "câu giao tiếp",
- "cefr": A1..C2, "register": Vietnamese note (trang trọng / thân mật / văn viết / văn nói ...),
- "vi": concise Vietnamese meaning,
- "def_en": learner-friendly English explanation in one sentence,
- "func": the communicative function in Vietnamese (e.g. "đưa ra ý kiến trái chiều trong bài luận", "nhờ ai làm gì một cách lịch sự"),
- "structure": grammar of the chunk, e.g. "look forward to + V-ing / N" ("" if fixed),
- "example": best natural English example, "example_vi": translation,
- "examples": 3 more examples in different situations, each {"en": ..., "vi": ...},
- "variations": 0-4 common variations,
- "synonyms": 2-4 expressions with a similar function,
- "mistakes": 1-3 typical errors Vietnamese learners make with it, each {"wrong","right","why" (Vietnamese)},
- "suggest": exactly 3 short English clues about when to use it, without using the phrase,
- ${MEMORY_SCHEMA},
- "emoji": 1-2 emoji
+  "input": "original input",
+  "type": "phrase",
+  "word": "standard phrase or chunk",
+  "pos": "cụm từ|thành ngữ|cụm động từ|mẫu câu|từ nối|câu giao tiếp",
+  "cefr": "A1|A2|B1|B2|C1|C2",
+  "register": "ghi chú văn nói/văn viết",
+  "vi": "nghĩa tiếng Việt",
+  "def_en": "English explanation",
+  "func": "chức năng giao tiếp",
+  "structure": "cấu trúc",
+  "example": "best example",
+  "example_vi": "bản dịch",
+  "examples": [{"en": "example", "vi": "translation"}],
+  "variations": [],
+  "synonyms": [],
+  "mistakes": [
+    {
+      "wrong": "wrong",
+      "right": "correct",
+      "why": "giải thích"
+    }
+  ],
+  "suggest": ["clue 1", "clue 2", "clue 3"],
+  ${MEMORY_SCHEMA},
+  "emoji": "emoji"
 }`,
   grammar: `{
- "input": the original input line,
- "type": "grammar",
- "word": the name of the grammar point in English (e.g. "Present perfect", "Second conditional", "Passive voice", "Used to vs be used to"),
- "pos": "ngữ pháp",
- "cefr": A1..C2,
- "vi": Vietnamese name + one-line summary of what it is used for,
- "core": the core idea as a concrete picture or timeline described in Vietnamese,
- "form": 2-4 formulas, each {"label": "Khẳng định" | "Phủ định" | "Nghi vấn" | other, "formula": e.g. "S + have/has + V3/ed"},
- "uses": 2-5 uses, each {"when": when to use it, in Vietnamese, "example": English example, "example_vi": translation},
- "signals": 0-8 signal words or phrases,
- "contrast": 1-2 structures it is often confused with, each {"vs": name, "diff": the key difference in Vietnamese, "a": example with THIS structure, "b": example with the other structure},
- "mistakes": 2-4 typical errors that VIETNAMESE learners make, each {"wrong","right","why" (Vietnamese)},
- "example": the single best example sentence, "example_vi": translation,
- "exercises": exactly 8 varied practice items mixing kinds, each {"kind": "mcq" | "cloze" | "fix" | "transform", "q": the task in English with ___ for gaps, "options": 4 options for mcq else [], "answer": the correct answer, "accept": other acceptable answers, "explain": short Vietnamese explanation},
- ${MEMORY_SCHEMA},
- "emoji": 1-2 emoji
+  "input": "original input",
+  "type": "grammar",
+  "word": "grammar point name",
+  "pos": "ngữ pháp",
+  "cefr": "A1|A2|B1|B2|C1|C2",
+  "vi": "tên tiếng Việt và mục đích",
+  "core": "bản chất bằng hình ảnh hoặc dòng thời gian",
+  "form": [{"label": "Khẳng định", "formula": "S + V"}],
+  "uses": [
+    {
+      "when": "khi nào dùng",
+      "example": "English example",
+      "example_vi": "bản dịch"
+    }
+  ],
+  "signals": [],
+  "contrast": [
+    {
+      "vs": "cấu trúc dễ nhầm",
+      "diff": "khác biệt",
+      "a": "example A",
+      "b": "example B"
+    }
+  ],
+  "mistakes": [
+    {
+      "wrong": "wrong sentence",
+      "right": "correct sentence",
+      "why": "giải thích"
+    }
+  ],
+  "example": "best example",
+  "example_vi": "translation",
+  "exercises": [
+    {
+      "kind": "mcq|cloze|fix|transform",
+      "q": "question with ___",
+      "options": [],
+      "answer": "answer",
+      "accept": [],
+      "explain": "giải thích"
+    }
+  ],
+  ${MEMORY_SCHEMA},
+  "emoji": "emoji"
 }`,
 };
 
 const GEN_RULES: Record<string, string> = {
-  word: 'Explain so the learner understands deeply: concrete images, the core meaning that links senses, collocations a native speaker would really use, and the traps Vietnamese speakers fall into.',
-  phrase: 'Focus on when and why the phrase is used (function), its grammar, natural examples in different situations, and traps for Vietnamese speakers.',
-  grammar: 'Teach explicitly: a clear form, when to use it, a concrete mental picture or timeline, contrasts with confusable structures, Vietnamese-learner mistakes, and varied exercises whose answers are unambiguous.',
+  word: 'Explain concrete meanings, common collocations, word family, and typical mistakes made by Vietnamese learners.',
+  phrase: 'Focus on communicative function, grammar, natural examples, and common mistakes.',
+  grammar: 'Teach the underlying idea, forms, uses, contrasts, and unambiguous practice exercises.',
 };
 
-export function buildGenPrompt(items: { word: string; context?: string }[], type = 'word'): string {
-  const k = GEN_SCHEMAS[type] ? type : 'word';
-  const lines = items.map((it, i) => `${i + 1}. ${it.word}${it.context ? ' | context: ' + it.context : ''}`).join('\n');
-  return `You are an expert English–Vietnamese lexicographer and teacher building study cards for a Vietnamese learner of English. The cards follow research on vocabulary learning (form, meaning and use; core meanings of polysemous words; collocations; L1-transfer errors).
-${GEN_RULES[k]}
-For EACH input item below, produce one JSON object with this exact schema:
-${GEN_SCHEMAS[k]}
-If an item has a context sentence, put the sense used in that context first.
-Return ONLY a JSON array of ${items.length} objects in the same order. No prose, no markdown fences.
+function normalizeType(type: string): string {
+  return GEN_SCHEMAS[type] ? type : 'word';
+}
 
-Items:
+export function buildGenPrompt(
+  items: { word: string; context?: string }[],
+  type = 'word',
+): string {
+  const kind = normalizeType(type);
+
+  const validItems = safeArray(items)
+    .filter(item => cleanString(item?.word))
+    .slice(0, 30);
+
+  const lines = validItems
+    .map((item, index) => {
+      const word = cleanString(item.word, 200);
+      const context = cleanString(item.context, 500);
+
+      return `${index + 1}. ${word}${context ? ` | context: ${context}` : ''}`;
+    })
+    .join('\n');
+
+  return `You are an expert English-Vietnamese lexicographer and teacher.
+
+${GEN_RULES[kind]}
+
+For each input, create one complete study-card object using this schema:
+
+${GEN_SCHEMAS[kind]}
+
+Rules:
+- Use accurate, natural English.
+- Prefer frequent and practical information.
+- If context is provided, prioritize the meaning used in that context.
+- Never invent IPA, word origins, collocations, or grammatical rules.
+- Use empty arrays or empty strings when information is uncertain.
+- Keep explanations accessible to Vietnamese learners.
+- Return ONLY a valid JSON array with exactly ${validItems.length} objects in the same order.
+
+INPUTS:
 ${lines}`;
 }
 
-export function parseGenResult(text: string, type = 'word'): any[] {
-  let data = parseJSON<any>(text);
-  if (!Array.isArray(data)) data = [data];
-  return data.filter((o: any) => o && o.word).map((o: any) => ({ ...o, type: ITEM_TYPES[o.type as keyof typeof ITEM_TYPES] ? o.type : type, v: 2 }));
-}
+function normalizeGeneratedObject(
+  value: any,
+  type: string,
+): any | null {
+  if (!isRecord(value)) return null;
 
-export async function aiGenerate(items: { word: string; context?: string }[], type = 'word') {
-  const k = GEN_SCHEMAS[type] ? type : 'word';
-  const res = await askAI(buildGenPrompt(items, k), { tier: 'default' });
-  return parseGenResult(res.text, k);
-}
+  const word = cleanString(value.word, 200);
 
-export async function aiImage(w: WordItem): Promise<string> {
-  const prompt = `Create a simple, friendly flat-style illustration that helps a Vietnamese learner remember the English word "${w.word}" (${w.pos || ''}), meaning "${w.vi}". Show the concept as a clear scene or object, with a soft colored background.
-Rules: output ONE <svg> element only, xmlns="http://www.w3.org/2000/svg", viewBox="0 0 240 240"; use only rect, circle, ellipse, path, polygon, line, g with fill/stroke colors; at most about 60 shapes; absolutely NO text, letters or numbers; no script, no image, no external links, no CSS, no animation. Output only the SVG code.`;
-  const res = await askAI(prompt, { tier: 'default' });
-  return sanitizeSvg(res.text);
-}
+  if (!word) return null;
 
-export async function aiMemory(w: WordItem) {
-  const prompt = `You help a Vietnamese learner memorise the English word "${w.word}" (${w.pos || ''}) meaning "${w.vi}". Example: "${w.example || ''}".
-Return ONLY JSON: {"sound": keyword method in Vietnamese (a Vietnamese word/phrase that sounds like the English word, linked to the meaning in one vivid sentence), "story": 1-2 sentence vivid, funny or emotional mini-scene in Vietnamese picturing the meaning, "roots": morphology breakdown in Vietnamese (prefix/root/suffix with meanings) or "" if not meaningful, "confuse": commonly confused words and how to tell them apart, in Vietnamese, or ""}.`;
-  const res = await askAI(prompt, { tier: 'quick' });
-  return parseJSON(res.text);
-}
-
-export async function aiTopic(topic: string, level: string, n: number, exclude: string[], type = 'word') {
-  const what =
-    type === 'grammar'
-      ? 'grammar points (name each point in English, e.g. "Present perfect vs past simple")'
-      : type === 'phrase'
-        ? 'useful phrases, chunks and sentence patterns (e.g. "It is widely believed that...", "look forward to + V-ing")'
-        : 'English vocabulary items (single words, phrasal verbs or fixed expressions)';
-  const prompt = `Suggest ${n} ${what} for a Vietnamese learner studying this topic: "${topic}". Target level: ${level}.
-Prefer high-frequency, practical, exam-relevant items; for TOEIC/IELTS parts choose words that typically appear in that part. Use base forms. Do not include: ${exclude.slice(0, 300).join(', ') || '(none)'}.
-Return ONLY a JSON array of {"word": item, "vi": short Vietnamese meaning, "why": short Vietnamese note on when it is used (max 12 words)}.`;
-  const res = await askAI(prompt, { tier: 'default' });
-  const d = parseJSON(res.text);
-  return Array.isArray(d) ? d.filter((x: any) => x && x.word) : [];
-}
-
-export async function aiExtract(text: string) {
-  const prompt = `From the English text below, pick up to 12 words or multi-word expressions that are most worth learning for an intermediate (B1-B2) Vietnamese learner: useful, not too basic, ideally B1-C1. Prefer the base form (lemma).
-Return ONLY a JSON array of objects {"word": lemma, "vi": short Vietnamese meaning in this context, "cefr": "B1".."C2", "context": the sentence from the text where it appears}. No prose.
-
-TEXT:
-"""${text.slice(0, 6000)}"""`;
-  const res = await askAI(prompt, { tier: 'quick' });
-  const d = parseJSON(res.text);
-  return Array.isArray(d) ? d : [];
-}
-
-export async function aiAsk(w: WordItem, q: string): Promise<string> {
-  const prompt = `You are a friendly English teacher for a Vietnamese learner. Answer in Vietnamese (keep English examples in English), concisely (max ~150 words), plain text without markdown headings.
-Word card: ${JSON.stringify({ word: w.word, pos: w.pos, vi: w.vi, example: w.example, synonyms: w.synonyms })}
-Question: ${q}`;
-  const res = await askAI(prompt, { tier: 'quick' });
-  return res.text.trim();
-}
-
-export async function aiGrade(w: WordItem, sentence: string) {
-  const kind = (w.type || 'word') === 'grammar' ? 'grammar structure' : w.type === 'phrase' ? 'phrase / sentence pattern' : 'word';
-  const prompt = `A Vietnamese learner wrote an English sentence to practise a target ${kind}. Grade it.
-Target: "${w.word}" (${w.pos || kind}) — meaning/use: "${w.vi}".
-Learner sentence: """${sentence.slice(0, 500)}"""
-Return ONLY JSON: {"score": integer 0-10 (10 = natural, correct grammar, target used correctly with the right meaning), "uses_word": true|false (the target is actually used, any inflected form counts), "corrected": the sentence with minimal corrections (same as input if already correct), "better": a more natural version, "feedback": 1-2 short sentences in Vietnamese explaining the main issue or praising}.`;
-  const res = await askAI(prompt, { tier: 'quick' });
-  return parseJSON(res.text);
-}
-
-export async function aiComposition(words: WordItem[], text: string) {
-  const prompt = `A Vietnamese learner wrote a short English paragraph that must use these target items: ${words.map(w => `"${w.word}" (${w.vi})`).join(', ')}.
-Paragraph: """${text.slice(0, 2500)}"""
-Return ONLY JSON: {"score": integer 0-10 for overall accuracy and naturalness, "used": [for EACH target in the same order: {"word": target, "ok": true if used correctly with the right meaning, "comment": short Vietnamese note}], "corrected": the paragraph with minimal corrections, "feedback": 2-3 short sentences in Vietnamese with the most useful advice}.`;
-  const res = await askAI(prompt, { tier: 'default' });
-  return parseJSON(res.text);
-}
-
-/* ================= Grammar Topic AI & Creation ================= */
-export function buildGrammarPrompt({ topic = '', text = '', level = 'B1', n = 14 } = {}): string {
-  return `Bạn là giáo viên ngữ pháp tiếng Anh giàu kinh nghiệm, dạy người Việt. Hãy biến một chủ điểm ngữ pháp thành bộ thẻ ghi nhớ (flashcard) theo các nguyên tắc đã được nghiên cứu:
-1. Hiểu trước, nhớ sau: có thẻ "Bản chất" giải thích ý nghĩa cốt lõi bằng một hình ảnh hoặc dòng thời gian cụ thể (kiểu sơ đồ khái niệm), không chỉ liệt kê quy tắc.
-2. Mỗi thẻ chỉ hỏi MỘT ý nhỏ (nguyên tắc thông tin tối thiểu). Không gộp nhiều ý vào một thẻ.
-3. Phủ đủ 3 mặt của ngữ pháp: Hình thức (công thức), Ý nghĩa (bản chất), Cách dùng (khi nào dùng, với ai, trong tình huống nào).
-4. Dùng nhiều câu điền chỗ trống (cloze) và câu sai cần sửa, vì người học phải tự nhớ ra câu trả lời.
-5. Có thẻ "Phân biệt" với cấu trúc dễ nhầm, và thẻ "Sửa lỗi" về lỗi người Việt hay mắc (do tiếng Việt không chia thì, không có mạo từ…).
-6. Ví dụ ngắn, đời thường, gần với cuộc sống người học (công việc, học tập, gia đình, du lịch). Đáp án phải rõ ràng, không mơ hồ.
-${text ? '7. Dựa trên lý thuyết người học dán bên dưới. Nếu tài liệu có chỗ sai hoặc thiếu, hãy sửa cho đúng và bổ sung phần quan trọng còn thiếu.' : '7. Tự soạn nội dung chuẩn xác cho chủ điểm này.'}
-
-CHỦ ĐIỂM: ${topic || '(tự xác định từ tài liệu bên dưới)'}
-TRÌNH ĐỘ NGƯỜI HỌC: ${level}
-SỐ THẺ NHỎ CẦN TẠO: khoảng ${n} (chia đều cho các loại: concept, form, use, contrast, error, cloze; ít nhất 2 thẻ cloze và 2 thẻ error)
-${text ? `\nLÝ THUYẾT NGƯỜI HỌC DÁN VÀO:\n"""\n${String(text).slice(0, 12000)}\n"""\n` : ''}
-CHỈ TRẢ VỀ MỘT ĐỐI TƯỢNG JSON hợp lệ (không giải thích, không markdown), đúng cấu trúc sau:
-{
-  "topic": "tên chủ điểm bằng tiếng Anh",
-  "topic_vi": "tên tiếng Việt",
-  "level": "A2|B1|B2|C1",
-  "summary": "2-3 câu tiếng Việt tóm tắt bản chất của chủ điểm",
-  "overview": {
-    "word": "tên chủ điểm", "vi": "tên tiếng Việt + một câu nói nó dùng để làm gì",
-    "core": "hình dung cốt lõi bằng tiếng Việt (hình ảnh, ẩn dụ hoặc dòng thời gian)",
-    "form": [{"label": "Khẳng định|Phủ định|Nghi vấn|...", "formula": "S + have/has + V3"}],
-    "uses": [{"when": "khi nào dùng (tiếng Việt)", "example": "câu tiếng Anh", "example_vi": "dịch"}],
-    "signals": ["dấu hiệu nhận biết"],
-    "contrast": [{"vs": "cấu trúc dễ nhầm", "diff": "khác nhau ở đâu (tiếng Việt)", "a": "ví dụ cấu trúc này", "b": "ví dụ cấu trúc kia"}],
-    "mistakes": [{"wrong": "câu sai", "right": "câu đúng", "why": "vì sao (tiếng Việt)"}],
-    "example": "câu ví dụ hay nhất", "example_vi": "dịch",
-    "exercises": [{"kind": "mcq|cloze|fix|transform", "q": "đề bài, dùng ___ cho chỗ trống", "options": ["4 lựa chọn nếu mcq"], "answer": "đáp án (cloze: chỉ phần điền; fix/transform: cả câu đúng)", "accept": ["đáp án khác cũng đúng"], "explain": "giải thích ngắn tiếng Việt"}],
-    "memory": {"story": "mẹo hình dung", "confuse": "dễ nhầm với gì và cách phân biệt"},
-    "emoji": "1-2 emoji"
-  },
-  "cards": [
-    {"gkind": "concept|form|use|contrast|error|cloze",
-     "q": "mặt trước: MỘT câu hỏi ngắn hoặc một câu có ___ cần điền hoặc một câu sai cần sửa",
-     "a": "mặt sau: đáp án ngắn gọn (cloze: chỉ phần điền; error: cả câu đã sửa)",
-     "explain": "giải thích ngắn tiếng Việt vì sao",
-     "examples": [{"en": "ví dụ", "vi": "dịch"}],
-     "exercises": [{"kind": "mcq|cloze|fix|transform", "q": "...", "options": [], "answer": "...", "accept": [], "explain": "..."}]}
-  ],
-  "mindmap": {"text": "tên chủ điểm", "children": [
-    {"text": "Bản chất", "children": [{"text": "..."}]},
-    {"text": "Công thức", "children": [{"text": "Khẳng định: ..."}]},
-    {"text": "Cách dùng", "children": [{"text": "..."}]},
-    {"text": "Dấu hiệu", "children": [{"text": "..."}]},
-    {"text": "Phân biệt", "children": [{"text": "..."}]},
-    {"text": "Lỗi hay gặp", "children": [{"text": "..."}]}
-  ]},
-  "vocab": [{"word": "từ/cụm từ tiếng Anh hay đi kèm chủ điểm này (dấu hiệu, động từ đi kèm, cụm cố định)", "vi": "nghĩa", "why": "vì sao liên quan (tiếng Việt, ngắn)"}]
-}
-Yêu cầu thêm: overview.exercises đúng 8 bài trộn đủ 4 loại; mỗi thẻ trong "cards" có 0-2 bài tập; nhánh mindmap mỗi nhánh 2-6 ý, mỗi ý dưới 12 chữ; vocab 5-12 mục.`;
-}
-
-export function normGrammarResult(d: any) {
-  if (!d || typeof d !== 'object') throw new Error('bad');
-  const topic = S_(d.topic || d.overview?.word);
-  if (!topic) throw new Error('no topic');
-  const cards = (Array.isArray(d.cards) ? d.cards : [])
-    .filter((c: any) => c && c.q && c.a)
-    .map((c: any) => ({ ...c, gkind: GK[c.gkind] ? c.gkind : 'use' }));
-  cards.sort((a: any, b: any) => GK_ORDER.indexOf(a.gkind) - GK_ORDER.indexOf(b.gkind));
-  return {
-    topic,
-    topic_vi: S_(d.topic_vi),
-    level: S_(d.level),
-    summary: S_(d.summary),
-    overview: d.overview && typeof d.overview === 'object' ? d.overview : null,
-    cards,
-    mindmap: d.mindmap || null,
-    vocab: (Array.isArray(d.vocab) ? d.vocab : []).filter((v: any) => v && v.word),
+  const result: any = {
+    ...value,
+    word,
+    type: ITEM_TYPES[value.type as keyof typeof ITEM_TYPES] ? value.type : type,
+    v: 2,
   };
-}
 
-export async function aiGrammarTopic(opts: { topic?: string; text?: string; level?: string; n?: number }) {
-  const res = await askAI(buildGrammarPrompt(opts), { tier: 'default' });
-  return normGrammarResult(parseJSON(res.text));
-}
+  const arrayFields = [
+    'suggest',
+    'senses',
+    'synonyms',
+    'antonyms',
+    'synonym_sentences',
+    'collocations',
+    'family',
+    'grammar',
+    'mistakes',
+    'related',
+    'examples',
+    'variations',
+    'form',
+    'uses',
+    'signals',
+    'contrast',
+    'exercises',
+  ];
 
-export function grammarFolder(): string {
-  const p = S.profile;
-  if (p.folderTombs?.f_grammar) {
-    const any = p.folders.find(f => f.kind === 'grammar');
-    return any ? any.id : '';
-  }
-  let f = p.folders.find(x => x.kind === 'grammar' || x.name === 'Ngữ pháp');
-  if (!f) {
-    f = { id: 'f_grammar', name: 'Ngữ pháp', icon: '🧩', color: '', created: now(), kind: 'grammar' };
-    p.folders.push(f);
-    saveProfile();
-  }
-  return f.id;
-}
-
-export function grammarDecks(): DeckItem[] {
-  return S.profile.decks.filter(
-    d => d.kind === 'grammar' || [...S.words.values()].some(w => w.deck === d.id && ['grammar', 'gcard'].includes(w.type || 'word')),
-  );
-}
-
-export function normMap(n: any): any {
-  if (!n) return null;
-  const t = S_(n.t ?? n.text ?? n.word);
-  if (!t) return null;
-  const ch = (n.c || n.children || []).map(normMap).filter(Boolean);
-  return { t, ...(n.ref ? { ref: n.ref } : {}), ...(ch.length ? { c: ch } : {}) };
-}
-
-export async function aiGroupDeck(deck: DeckItem, ws: WordItem[]) {
-  const list = ws.map(w => `${w.word} (${w.vi.split(';')[0]})`).join('\n');
-  const res = await askAI(
-    `Group these English items from the deck "${deck.name}" into 3–6 logical sub-branches for a semantic mind map (each group label in short Vietnamese, under 6 words). Every item belongs to one group.\nItems:\n${list}\nReturn ONLY JSON: {"groups":[{"name":"...","words":["..."]}]}`,
-    { tier: 'quick' },
-  );
-  const d = parseJSON(res.text);
-  const by = new Map(ws.map(w => [w.word.toLowerCase(), w]));
-  const c = (d.groups || [])
-    .map((g: any) => ({
-      t: S_(g.name),
-      c: (g.words || []).map((x: string) => {
-        const w = by.get(S_(x).toLowerCase());
-        return w ? { t: `${w.word} · ${w.vi.split(';')[0]}`.slice(0, 44), ref: w.id } : null;
-      }).filter(Boolean),
-    }))
-    .filter((g: any) => g.t && g.c.length);
-  if (!c.length) throw new Error('empty');
-  return { t: deck.name, c };
-}
-
-export function createGrammarTopic(data: ReturnType<typeof normGrammarResult>, { withVocab = true, open = true } = {}) {
-  const dk = createDeck({ name: data.topic, folder: grammarFolder(), icon: '🧩', desc: data.topic_vi || data.summary });
-  dk.kind = 'grammar';
-  dk.level = data.level;
-  const t0 = now();
-  let made = 0;
-  const ovData: any = data.overview
-    ? { ...data.overview, type: 'grammar', word: data.topic, cefr: data.level || data.overview.cefr, v: 2 }
-    : { type: 'grammar', word: data.topic, cefr: data.level, vi: data.topic_vi, explain: data.summary, v: 2 };
-  const ov = makeWord(ovData, dk.id);
-  ov.topic = data.topic;
-  ov.created = t0;
-  persistWord(ov);
-  made++;
-  data.cards.forEach((c: any, i: number) => {
-    const card = makeWord(
-      {
-        type: 'gcard',
-        v: 2,
-        word: c.q,
-        vi: c.a,
-        pos: 'ngữ pháp · ' + (GK[c.gkind]?.l || c.gkind),
-        cefr: data.level,
-        gkind: c.gkind,
-        explain: c.explain,
-        examples: c.examples,
-        exercises: c.exercises,
-        topic: data.topic,
-        emoji: GK[c.gkind]?.ic || '🧩',
-      },
-      dk.id,
-    );
-    card.parent = ov.id;
-    card.created = t0 + i + 1;
-    persistWord(card);
-    made++;
-  });
-  const mm = normMap(data.mindmap) || {
-    t: data.topic,
-    c: GK_ORDER.map(k => ({
-      t: GK[k].l,
-      c: data.cards.filter((c: any) => c.gkind === k).map((c: any) => ({ t: c.a.slice(0, 60) })),
-    })).filter(g => g.c.length),
-  };
-  dk.mindmap = mm;
-  saveProfile();
-  let vQueued = 0;
-  if (withVocab && data.vocab.length) {
-    for (const v of data.vocab) {
-      if (findByWord(v.word)) continue;
-      S.profile.inbox.unshift({ id: ridStub(), word: S_(v.word), context: S_(v.why || data.topic), type: /\s/.test(S_(v.word)) ? 'phrase' : 'word', t: now() });
-      vQueued++;
-    }
-    if (vQueued) saveProfile();
-  }
-  addLog('a', made);
-  toast(`Đã tạo chủ điểm “${data.topic}” (${made} thẻ${vQueued ? `, ${vQueued} từ vào hộp chờ` : ''}).`, 'ok');
-  if (open) {
-    GR.topic = dk.id;
-    if (S.route === 'grammar') render();
-    else {
-      DK.open = dk.id;
-      location.hash = 'grammar';
-    }
-  }
-  return { deck: dk, made, vQueued };
-}
-
-function ridStub() {
-  return 'w_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-}
-
-/* ================= Context Pack AI for Newsfeed ================= */
-function buildAiContextPackResult(
-  w: WordItem,
-  rawText: string,
-  rawVi: string,
-  rawQuestion: { q?: string; answer?: string; distractors?: string[]; options?: string[]; explain?: string },
-  grammarNote?: string,
-): ContextPack {
-  const wordLabel = w.type === 'phrase' ? phraseCore(w) : w.word;
-  const answer = String(rawQuestion.answer || shortVi(w) || w.vi || wordLabel).trim();
-  const candidateWrong = [
-    ...(Array.isArray(rawQuestion.distractors) ? rawQuestion.distractors : []),
-    ...(Array.isArray(rawQuestion.options) ? rawQuestion.options : []),
-  ]
-    .map(s => String(s || '').trim())
-    .filter(s => s && norm(s) !== norm(answer));
-
-  const wrongOpts: string[] = [];
-  for (const cand of candidateWrong) {
-    if (!wrongOpts.some(x => norm(x) === norm(cand))) wrongOpts.push(cand);
-    if (wrongOpts.length >= 2) break;
-  }
-  if (wrongOpts.length < 2) {
-    for (const fb of distractors(w, 4, 'vi')) {
-      if (norm(fb) !== norm(answer) && !wrongOpts.some(x => norm(x) === norm(fb))) {
-        wrongOpts.push(fb);
-      }
-      if (wrongOpts.length >= 2) break;
+  for (const field of arrayFields) {
+    if (!Array.isArray(result[field])) {
+      result[field] = [];
     }
   }
 
-  const options = shuffle([answer, ...wrongOpts.slice(0, 2)]);
-  const result: ContextPack = {
-    text: String(rawText).trim(),
-    vi: String(rawVi || '').trim(),
-    targets: [w.word],
-    grammarNote: String(grammarNote || '').trim() || undefined,
-    questions: [
-      {
-        kind: 'mcq',
-        q: String(rawQuestion.q || `Trong đoạn văn trên, “${wordLabel}” mang nghĩa nào?`),
-        options,
-        answer,
-        explain: String(rawQuestion.explain || `“${wordLabel}” có nghĩa là “${answer}”.`),
-      },
-    ],
-    created: now(),
-    source: 'ai',
-  };
-  w.contextPack = result;
-  persistWord(w);
+  result.vi = cleanString(result.vi, 3000);
+  result.pos = cleanString(result.pos, 100);
+  result.ipa = cleanString(result.ipa, 100);
+  result.ipa_us = cleanString(result.ipa_us, 100);
+  result.def_en = cleanString(result.def_en, 1000);
+  result.example = cleanString(result.example, 1000);
+  result.example_vi = cleanString(result.example_vi, 1000);
+
+  if (isRecord(result.memory)) {
+    result.memory = {
+      sound: cleanString(result.memory.sound, 500),
+      story: cleanString(result.memory.story, 1000),
+      roots: cleanString(result.memory.roots, 1000),
+      confuse: cleanString(result.memory.confuse, 1000),
+    };
+  } else {
+    result.memory = {
+      sound: '',
+      story: '',
+      roots: '',
+      confuse: '',
+    };
+  }
+
   return result;
 }
 
-function isValidGeneratedExample(text: string, wordLabel: string, previousText?: string): boolean {
-  const clean = String(text || '').trim();
+export function parseGenResult(text: string, type = 'word'): any[] {
+  const kind = normalizeType(type);
+  const parsed = parseAIJson<any>(text);
+
+  const data = Array.isArray(parsed) ? parsed : [parsed];
+
+  return data
+    .map(item => normalizeGeneratedObject(item, kind))
+    .filter(Boolean);
+}
+
+export async function aiGenerate(
+  items: { word: string; context?: string }[],
+  type = 'word',
+) {
+  const validItems = safeArray(items)
+    .filter(item => cleanString(item?.word))
+    .slice(0, 30);
+
+  if (!validItems.length) {
+    throw new Error('Chưa có từ hoặc cụm từ để tạo thẻ.');
+  }
+
+  const result = await askAI(buildGenPrompt(validItems, type), {
+    tier: 'default',
+  });
+
+  const parsed = parseGenResult(result.text, type);
+
+  if (!parsed.length) {
+    throw new Error('AI không tạo được dữ liệu thẻ hợp lệ.');
+  }
+
+  return parsed;
+}
+
+/* =========================================================
+   6. IMAGE / MEMORY / TOPIC / EXTRACT
+========================================================= */
+
+export async function aiImage(w: WordItem): Promise<string> {
+  const prompt = `Create a simple, friendly flat-style illustration for a Vietnamese English learner.
+
+Target: "${w.word}"
+Part of speech: "${w.pos || ''}"
+Meaning: "${w.vi || ''}"
+
+Output exactly ONE SVG element:
+- xmlns="http://www.w3.org/2000/svg"
+- viewBox="0 0 240 240"
+- Use simple shapes only.
+- No text, letters, numbers, scripts, external links, CSS, or animation.
+- Do not include unsafe or misleading imagery.
+- Output SVG code only.`;
+
+  const result = await askAI(prompt, { tier: 'default' });
+  const svg = sanitizeSvg(result.text);
+
+  if (!svg || !/<svg[\s>]/i.test(svg)) {
+    throw new Error('AI không tạo được hình SVG hợp lệ.');
+  }
+
+  return svg;
+}
+
+export async function aiMemory(w: WordItem) {
+  const prompt = `You help a Vietnamese learner remember an English item.
+
+Item: "${w.word}"
+Part of speech: "${w.pos || ''}"
+Meaning: "${w.vi || ''}"
+Example: "${w.example || ''}"
+
+Return ONLY JSON:
+{
+  "sound": "Vietnamese sound association connected to meaning",
+  "story": "A vivid 1-2 sentence Vietnamese memory scene",
+  "roots": "Useful morphology or origin, otherwise empty",
+  "confuse": "Commonly confused items and how to distinguish them"
+}
+
+Do not invent etymology.`;
+
+  const result = await askAI(prompt, { tier: 'quick' });
+  const data = parseAIJson<any>(result.text);
+
+  if (!isRecord(data)) {
+    throw new Error('Dữ liệu ghi nhớ không hợp lệ.');
+  }
+
+  return {
+    sound: cleanString(data.sound, 500),
+    story: cleanString(data.story, 1000),
+    roots: cleanString(data.roots, 1000),
+    confuse: cleanString(data.confuse, 1000),
+  };
+}
+
+export async function aiTopic(
+  topic: string,
+  level: string,
+  n: number,
+  exclude: string[],
+  type = 'word',
+) {
+  const count = Math.max(1, Math.min(40, Math.floor(Number(n) || 10)));
+
+  const what =
+    type === 'grammar'
+      ? 'grammar points'
+      : type === 'phrase'
+        ? 'useful phrases and sentence patterns'
+        : 'English vocabulary items';
+
+  const prompt = `Suggest ${count} ${what} for a Vietnamese learner.
+
+Topic: "${cleanString(topic, 300)}"
+Level: ${cleanString(level, 30) || 'B1'}
+
+Prioritize high-frequency, practical, exam-relevant items.
+Use standard base forms.
+Avoid these items:
+${uniqueStrings(safeArray(exclude), 300).join(', ') || '(none)'}
+
+Return ONLY JSON array:
+[
+  {
+    "word": "English item",
+    "vi": "short Vietnamese meaning",
+    "why": "short reason this item is useful"
+  }
+]`;
+
+  const result = await askAI(prompt, { tier: 'default' });
+  const data = parseAIJson<any>(result.text);
+
+  if (!Array.isArray(data)) return [];
+
+  return data
+    .filter(item => isRecord(item) && cleanString(item.word))
+    .slice(0, count)
+    .map(item => ({
+      word: cleanString(item.word, 200),
+      vi: cleanString(item.vi, 500),
+      why: cleanString(item.why, 300),
+    }));
+}
+
+export async function aiExtract(text: string) {
+  const source = cleanString(text, 6000);
+
+  if (!source) {
+    throw new Error('Văn bản đầu vào đang trống.');
+  }
+
+  const prompt = `From the English text below, identify up to 12 useful words or multi-word expressions for a Vietnamese learner.
+
+Prefer B1-C1 items and standard base forms.
+Do not include very basic words.
+The context must be copied from the supplied text.
+Do not invent sentences.
+
+Return ONLY JSON array:
+[
+  {
+    "word": "base form",
+    "vi": "Vietnamese meaning in this context",
+    "cefr": "B1|B2|C1|C2",
+    "context": "original sentence containing the item"
+  }
+]
+
+TEXT:
+"""
+${source}
+"""`;
+
+  const result = await askAI(prompt, { tier: 'quick' });
+  const data = parseAIJson<any>(result.text);
+
+  if (!Array.isArray(data)) return [];
+
+  return data
+    .filter(item =>
+      isRecord(item) &&
+      cleanString(item.word) &&
+      cleanString(item.context),
+    )
+    .slice(0, 12)
+    .map(item => ({
+      word: cleanString(item.word, 200),
+      vi: cleanString(item.vi, 500),
+      cefr: cleanString(item.cefr, 10),
+      context: cleanString(item.context, 1000),
+    }));
+}
+
+/* =========================================================
+   7. ASK / GRADE / COMPOSITION
+========================================================= */
+
+export async function aiAsk(w: WordItem, q: string): Promise<string> {
+  const question = cleanString(q, 2000);
+
+  if (!question) {
+    throw new Error('Em chưa nhập câu hỏi.');
+  }
+
+  const prompt = `You are a friendly English teacher for a Vietnamese learner.
+
+Answer in Vietnamese.
+Keep English examples in English.
+Be concise, clear, and practical.
+Avoid unnecessary headings.
+
+Word card:
+${JSON.stringify({
+    word: w.word,
+    pos: w.pos,
+    vi: w.vi,
+    example: w.example,
+    synonyms: w.synonyms,
+  })}
+
+Question:
+${question}`;
+
+  const result = await askAI(prompt, { tier: 'quick' });
+
+  return cleanString(result.text, 5000);
+}
+
+export async function aiGrade(w: WordItem, sentence: string) {
+  const input = cleanString(sentence, 1000);
+
+  if (!input) {
+    throw new Error('Em chưa nhập câu tiếng Anh.');
+  }
+
+  const kind =
+    w.type === 'grammar'
+      ? 'grammar structure'
+      : w.type === 'phrase'
+        ? 'phrase or sentence pattern'
+        : 'word';
+
+  const prompt = `Grade an English sentence written by a Vietnamese learner.
+
+Target ${kind}: "${w.word}"
+Part of speech: "${w.pos || kind}"
+Meaning and usage: "${w.vi}"
+
+Learner sentence:
+"""
+${input}
+"""
+
+Return ONLY JSON:
+{
+  "score": 0,
+  "uses_word": true,
+  "corrected": "minimally corrected sentence",
+  "better": "more natural sentence",
+  "feedback": "Vietnamese explanation"
+}
+
+Rules:
+- score is an integer from 0 to 10.
+- Check whether the target is used with the correct meaning.
+- Inflected forms count as using the target.
+- Do not mark a sentence wrong just because another version sounds more natural.
+- Keep corrections minimal.`;
+
+  const result = await askAI(prompt, { tier: 'quick' });
+  const data = parseAIJson<any>(result.text);
+
+  if (!isRecord(data)) {
+    throw new Error('Kết quả chấm câu không hợp lệ.');
+  }
+
+  return {
+    score: Math.max(0, Math.min(10, Number(data.score) || 0)),
+    uses_word: Boolean(data.uses_word),
+    corrected: cleanString(data.corrected, 1500),
+    better: cleanString(data.better, 1500),
+    feedback: cleanString(data.feedback, 1500),
+  };
+}
+
+export async function aiComposition(words: WordItem[], text: string) {
+  const input = cleanString(text, 3000);
+  const targets = safeArray(words).filter(w => cleanString(w?.word));
+
+  if (!input) throw new Error('Đoạn văn đang trống.');
+  if (!targets.length) throw new Error('Chưa chọn từ mục tiêu.');
+
+  const targetList = targets
+    .map(w => `"${w.word}" (${w.vi})`)
+    .join(', ');
+
+  const prompt = `Evaluate an English paragraph written by a Vietnamese learner.
+
+Required target items:
+${targetList}
+
+Paragraph:
+"""
+${input}
+"""
+
+Return ONLY JSON:
+{
+  "score": 0,
+  "used": [
+    {
+      "word": "target item",
+      "ok": true,
+      "comment": "Vietnamese explanation"
+    }
+  ],
+  "corrected": "minimally corrected paragraph",
+  "feedback": "Vietnamese feedback"
+}
+
+Rules:
+- Score from 0 to 10.
+- Return exactly one used entry per target, in the same order.
+- Check meaning and grammatical usage, not just spelling.
+- Do not invent target items.
+- Preserve the learner's original ideas.`;
+
+  const result = await askAI(prompt, { tier: 'default' });
+  const data = parseAIJson<any>(result.text);
+
+  if (!isRecord(data)) {
+    throw new Error('Kết quả chấm đoạn văn không hợp lệ.');
+  }
+
+  const used = safeArray(data.used);
+
+  return {
+    score: Math.max(0, Math.min(10, Number(data.score) || 0)),
+    used: targets.map((word, index) => {
+      const item = used[index];
+
+      return {
+        word: word.word,
+        ok: Boolean(item?.ok),
+        comment: cleanString(item?.comment, 500),
+      };
+    }),
+    corrected: cleanString(data.corrected, 4000),
+    feedback: cleanString(data.feedback, 2000),
+  };
+}
+
+/* =========================================================
+   8. GRAMMAR TOPIC GENERATION
+========================================================= */
+
+export function buildGrammarPrompt({
+  topic = '',
+  text = '',
+  level = 'B1',
+  n = 14,
+} = {}): string {
+  const count = Math.max(5, Math.min(40, Math.floor(Number(n) || 14)));
+
+  return `Bạn là giáo viên ngữ pháp tiếng Anh chuyên dạy người Việt.
+
+MỤC TIÊU:
+Tạo một bộ thẻ học ngữ pháp theo nguyên tắc:
+1. Hiểu bản chất trước khi học thuộc công thức.
+2. Mỗi thẻ chỉ kiểm tra một kiến thức nhỏ.
+3. Có đủ hình thức, ý nghĩa và cách dùng.
+4. Có ví dụ đời thường, ngắn, tự nhiên.
+5. Chỉ ra lỗi phổ biến của người Việt.
+6. Có bài tập giúp người học tự nhớ lại kiến thức.
+7. Nếu tài liệu đầu vào sai, hãy sửa và giải thích đúng.
+
+CHỦ ĐIỂM: ${cleanString(topic, 300) || '(xác định từ tài liệu)'}
+TRÌNH ĐỘ: ${cleanString(level, 20)}
+SỐ THẺ: ${count}
+
+${text ? `TÀI LIỆU ĐẦU VÀO:\n"""\n${String(text).slice(0, 12000)}\n"""` : ''}
+
+CHỈ TRẢ VỀ JSON HỢP LỆ, KHÔNG MARKDOWN:
+
+{
+  "topic": "English topic name",
+  "topic_vi": "Tên tiếng Việt",
+  "level": "A1|A2|B1|B2|C1",
+  "summary": "Tóm tắt bản chất bằng tiếng Việt",
+  "overview": {
+    "word": "Tên chủ điểm",
+    "vi": "Tên tiếng Việt và mục đích sử dụng",
+    "core": "Hình ảnh hoặc dòng thời gian mô tả bản chất",
+    "form": [
+      {"label": "Khẳng định", "formula": "S + V"}
+    ],
+    "uses": [
+      {
+        "when": "Khi nào dùng",
+        "example": "English example",
+        "example_vi": "Bản dịch"
+      }
+    ],
+    "signals": ["Dấu hiệu nhận biết"],
+    "contrast": [
+      {
+        "vs": "Cấu trúc dễ nhầm",
+        "diff": "Điểm khác biệt",
+        "a": "Ví dụ A",
+        "b": "Ví dụ B"
+      }
+    ],
+    "mistakes": [
+      {
+        "wrong": "Câu sai",
+        "right": "Câu đúng",
+        "why": "Giải thích"
+      }
+    ],
+    "example": "Ví dụ tốt nhất",
+    "example_vi": "Bản dịch",
+    "exercises": [
+      {
+        "kind": "mcq|cloze|fix|transform",
+        "q": "Câu hỏi",
+        "options": [],
+        "answer": "Đáp án",
+        "accept": [],
+        "explain": "Giải thích tiếng Việt"
+      }
+    ],
+    "memory": {
+      "story": "Mẹo hình dung",
+      "confuse": "Điểm dễ nhầm"
+    },
+    "emoji": "emoji"
+  },
+  "cards": [
+    {
+      "gkind": "concept|form|use|contrast|error|cloze",
+      "q": "Một câu hỏi ngắn hoặc câu có chỗ trống",
+      "a": "Đáp án",
+      "explain": "Giải thích tiếng Việt",
+      "examples": [
+        {"en": "English", "vi": "Vietnamese"}
+      ],
+      "exercises": []
+    }
+  ],
+  "mindmap": {
+    "text": "Tên chủ điểm",
+    "children": [
+      {
+        "text": "Bản chất",
+        "children": [{"text": "Ý chính"}]
+      },
+      {
+        "text": "Công thức",
+        "children": [{"text": "Công thức"}]
+      },
+      {
+        "text": "Cách dùng",
+        "children": [{"text": "Cách dùng"}]
+      },
+      {
+        "text": "Dấu hiệu",
+        "children": [{"text": "Dấu hiệu"}]
+      },
+      {
+        "text": "Phân biệt",
+        "children": [{"text": "Điểm khác nhau"}]
+      },
+      {
+        "text": "Lỗi thường gặp",
+        "children": [{"text": "Lỗi"}]
+      }
+    ]
+  },
+  "vocab": [
+    {
+      "word": "English word or phrase",
+      "vi": "Nghĩa",
+      "why": "Lý do liên quan"
+    }
+  ]
+}
+
+YÊU CẦU:
+- overview.exercises có đúng 8 bài.
+- Trộn đủ mcq, cloze, fix và transform.
+- Mỗi card có 0-2 bài tập.
+- Cards chỉ chứa kiến thức chính xác, không lặp ý.
+- Mindmap có 2-6 ý mỗi nhánh.
+- Mỗi ý mindmap dưới 12 từ.
+- Vocab có 5-12 mục.
+- Mỗi câu trả lời phải rõ ràng, không mơ hồ.
+- Ngôn ngữ giải thích phù hợp người Việt.
+- Không tự tạo quy tắc ngữ pháp không có thật.`;
+}
+
+function normalizeExercise(exercise: any): any | null {
+  if (!isRecord(exercise)) return null;
+
+  const kind = ['mcq', 'cloze', 'fix', 'transform'].includes(exercise.kind)
+    ? exercise.kind
+    : 'cloze';
+
+  const q = cleanString(exercise.q, 1000);
+  const answer = cleanString(exercise.answer, 1000);
+
+  if (!q || !answer) return null;
+
+  return {
+    kind,
+    q,
+    options: uniqueStrings(safeArray(exercise.options), 8),
+    answer,
+    accept: uniqueStrings(safeArray(exercise.accept), 10),
+    explain: cleanString(exercise.explain, 1000),
+  };
+}
+
+export function normGrammarResult(d: any) {
+  if (!isRecord(d)) {
+    throw new Error('Dữ liệu ngữ pháp không hợp lệ.');
+  }
+
+  const topic = S_(d.topic || d.overview?.word);
+
+  if (!topic) {
+    throw new Error('Không tìm thấy tên chủ điểm ngữ pháp.');
+  }
+
+  const cards = safeArray(d.cards)
+    .filter((card: any) =>
+      isRecord(card) &&
+      cleanString(card.q) &&
+      cleanString(card.a),
+    )
+    .map((card: any) => {
+      const gkind = GK[card.gkind] ? card.gkind : 'use';
+
+      return {
+        ...card,
+        q: cleanString(card.q, 1000),
+        a: cleanString(card.a, 1000),
+        explain: cleanString(card.explain, 1500),
+        gkind,
+        examples: safeArray(card.examples)
+          .filter((item: any) => isRecord(item) && item.en)
+          .slice(0, 5),
+        exercises: safeArray(card.exercises)
+          .map(normalizeExercise)
+          .filter(Boolean)
+          .slice(0, 2),
+      };
+    });
+
+  cards.sort(
+    (a: any, b: any) =>
+      GK_ORDER.indexOf(a.gkind) - GK_ORDER.indexOf(b.gkind),
+  );
+
+  if (!cards.length) {
+    throw new Error('AI chưa tạo được thẻ ngữ pháp hợp lệ.');
+  }
+
+  const overview = isRecord(d.overview)
+    ? { ...d.overview }
+    : null;
+
+  if (overview) {
+    overview.form = safeArray(overview.form);
+    overview.uses = safeArray(overview.uses);
+    overview.signals = safeArray(overview.signals);
+    overview.contrast = safeArray(overview.contrast);
+    overview.mistakes = safeArray(overview.mistakes);
+    overview.exercises = safeArray(overview.exercises)
+      .map(normalizeExercise)
+      .filter(Boolean)
+      .slice(0, 8);
+  }
+
+  return {
+    topic,
+    topic_vi: cleanString(d.topic_vi, 500),
+    level: cleanString(d.level, 20),
+    summary: cleanString(d.summary, 3000),
+    overview,
+    cards,
+    mindmap: normMap(d.mindmap),
+    vocab: safeArray(d.vocab)
+      .filter((item: any) => isRecord(item) && cleanString(item.word))
+      .map((item: any) => ({
+        word: cleanString(item.word, 200),
+        vi: cleanString(item.vi, 500),
+        why: cleanString(item.why, 500),
+      }))
+      .slice(0, 12),
+  };
+}
+
+export async function aiGrammarTopic(opts: {
+  topic?: string;
+  text?: string;
+  level?: string;
+  n?: number;
+}) {
+  const result = await askAI(buildGrammarPrompt(opts), {
+    tier: 'default',
+  });
+
+  return normGrammarResult(parseAIJson(result.text));
+}
+
+/* =========================================================
+   9. GRAMMAR DECK MANAGEMENT
+========================================================= */
+
+export function grammarFolder(): string {
+  const profile = S.profile;
+
+  if (profile.folderTombs?.f_grammar) {
+    const existing = profile.folders.find(
+      folder => folder.kind === 'grammar',
+    );
+
+    return existing ? existing.id : '';
+  }
+
+  let folder = profile.folders.find(
+    item => item.kind === 'grammar' || item.name === 'Ngữ pháp',
+  );
+
+  if (!folder) {
+    folder = {
+      id: 'f_grammar',
+      name: 'Ngữ pháp',
+      icon: '🧩',
+      color: '',
+      created: now(),
+      kind: 'grammar',
+    };
+
+    profile.folders.push(folder);
+    saveProfile();
+  }
+
+  return folder.id;
+}
+
+export function grammarDecks(): DeckItem[] {
+  return S.profile.decks.filter(deck =>
+    deck.kind === 'grammar' ||
+    [...S.words.values()].some(
+      word =>
+        word.deck === deck.id &&
+        ['grammar', 'gcard'].includes(word.type || 'word'),
+    ),
+  );
+}
+
+export function normMap(node: any): any {
+  if (!isRecord(node)) return null;
+
+  const text = S_(node.t ?? node.text ?? node.word);
+
+  if (!text) return null;
+
+  const children = safeArray(node.c || node.children)
+    .map(normMap)
+    .filter(Boolean)
+    .slice(0, 30);
+
+  return {
+    t: text.slice(0, 200),
+    ...(node.ref ? { ref: cleanString(node.ref, 200) } : {}),
+    ...(children.length ? { c: children } : {}),
+  };
+}
+
+export async function aiGroupDeck(deck: DeckItem, words: WordItem[]) {
+  const validWords = safeArray(words)
+    .filter(word => cleanString(word?.word))
+    .slice(0, 150);
+
+  if (!validWords.length) {
+    throw new Error('Deck chưa có từ để phân nhóm.');
+  }
+
+  const list = validWords
+    .map(word => `${word.word} (${cleanString(word.vi).split(';')[0]})`)
+    .join('\n');
+
+  const result = await askAI(
+    `Group these English vocabulary items into 3-6 logical semantic branches.
+
+Deck: "${deck.name}"
+
+Rules:
+- Use short Vietnamese group labels.
+- Every supplied item must belong to a group.
+- Do not invent or rename vocabulary items.
+- Do not duplicate items across groups.
+
+Items:
+${list}
+
+Return ONLY JSON:
+{
+  "groups": [
+    {
+      "name": "Tên nhóm",
+      "words": ["exact supplied word"]
+    }
+  ]
+}`,
+    { tier: 'quick' },
+  );
+
+  const data = parseAIJson<any>(result.text);
+
+  const byWord = new Map(
+    validWords.map(word => [norm(word.word), word]),
+  );
+
+  const groups = safeArray(data?.groups)
+    .filter((group: any) => isRecord(group))
+    .map((group: any) => {
+      const children = uniqueStrings(safeArray(group.words), 150)
+        .map(item => byWord.get(norm(item)))
+        .filter(Boolean)
+        .map((word: any) => ({
+          t: `${word.word} · ${cleanString(word.vi).split(';')[0]}`.slice(0, 100),
+          ref: word.id,
+        }));
+
+      return {
+        t: cleanString(group.name, 100),
+        c: children,
+      };
+    })
+    .filter(group => group.t && group.c.length);
+
+  if (!groups.length) {
+    throw new Error('AI không tạo được nhóm từ hợp lệ.');
+  }
+
+  return {
+    t: deck.name,
+    c: groups,
+  };
+}
+
+function ridStub(): string {
+  return 'w_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+export function createGrammarTopic(
+  data: ReturnType<typeof normGrammarResult>,
+  {
+    withVocab = true,
+    open = true,
+  } = {},
+) {
+  if (!data?.topic || !data.cards?.length) {
+    throw new Error('Chủ điểm ngữ pháp chưa có dữ liệu hợp lệ.');
+  }
+
+  const deck = createDeck({
+    name: data.topic,
+    folder: grammarFolder(),
+    icon: '🧩',
+    desc: data.topic_vi || data.summary,
+  });
+
+  deck.kind = 'grammar';
+  deck.level = data.level;
+
+  const createdAt = now();
+  let made = 0;
+
+  const overviewData: any = data.overview
+    ? {
+        ...data.overview,
+        type: 'grammar',
+        word: data.topic,
+        cefr: data.level || data.overview.cefr,
+        v: 2,
+      }
+    : {
+        type: 'grammar',
+        word: data.topic,
+        cefr: data.level,
+        vi: data.topic_vi,
+        explain: data.summary,
+        v: 2,
+      };
+
+  const overviewWord = makeWord(overviewData, deck.id);
+
+  overviewWord.topic = data.topic;
+  overviewWord.created = createdAt;
+
+  persistWord(overviewWord);
+  made++;
+
+  data.cards.forEach((card: any, index: number) => {
+    const grammarCard = makeWord(
+      {
+        type: 'gcard',
+        v: 2,
+        word: card.q,
+        vi: card.a,
+        pos: 'ngữ pháp · ' + (GK[card.gkind]?.l || card.gkind),
+        cefr: data.level,
+        gkind: card.gkind,
+        explain: card.explain,
+        examples: card.examples,
+        exercises: card.exercises,
+        topic: data.topic,
+        emoji: GK[card.gkind]?.ic || '🧩',
+      },
+      deck.id,
+    );
+
+    grammarCard.parent = overviewWord.id;
+    grammarCard.created = createdAt + index + 1;
+
+    persistWord(grammarCard);
+    made++;
+  });
+
+  const mindmap = normMap(data.mindmap) || {
+    t: data.topic,
+    c: GK_ORDER
+      .map(key => ({
+        t: GK[key].l,
+        c: data.cards
+          .filter((card: any) => card.gkind === key)
+          .map((card: any) => ({
+            t: cleanString(card.a, 60),
+          })),
+      }))
+      .filter(group => group.c.length),
+  };
+
+  deck.mindmap = mindmap;
+  saveProfile();
+
+  let vocabQueued = 0;
+
+  if (withVocab && data.vocab.length) {
+    for (const item of data.vocab) {
+      const word = cleanString(item.word, 200);
+
+      if (!word || findByWord(word)) continue;
+
+      S.profile.inbox.unshift({
+        id: ridStub(),
+        word: S_(word),
+        context: S_(item.why || data.topic),
+        type: /\s/.test(word) ? 'phrase' : 'word',
+        t: now(),
+      });
+
+      vocabQueued++;
+    }
+
+    if (vocabQueued) saveProfile();
+  }
+
+  addLog('a', made);
+
+  toast(
+    `Đã tạo chủ điểm “${data.topic}” (${made} thẻ${vocabQueued ? `, ${vocabQueued} từ vào hộp chờ` : ''}).`,
+    'ok',
+  );
+
+  if (open) {
+    GR.topic = deck.id;
+
+    if (S.route === 'grammar') {
+      render();
+    } else {
+      DK.open = deck.id;
+      location.hash = 'grammar';
+    }
+  }
+
+  return {
+    deck,
+    made,
+    vQueued: vocabQueued,
+  };
+}
+
+/* =========================================================
+   10. CONTEXT PACK FOR NEWSFEED
+========================================================= */
+
+function getWordLabel(word: WordItem): string {
+  return word.type === 'phrase'
+    ? phraseCore(word)
+    : word.word;
+}
+
+function getWordMeaning(word: WordItem): string {
+  return shortVi(word) || cleanString(word.vi) || word.word;
+}
+
+function isValidGeneratedExample(
+  text: string,
+  wordLabel: string,
+  previousText?: string,
+): boolean {
+  const clean = cleanString(text, 3000);
+
   if (!clean || clean.length < 16) return false;
-  if (previousText && norm(clean) === norm(previousText)) return false;
-  const re = termRegex([wordLabel]);
-  if (re && re.test(clean)) return true;
+
+  if (previousText && norm(clean) === norm(previousText)) {
+    return false;
+  }
+
+  const regex = termRegex([wordLabel]);
+
+  if (regex) {
+    regex.lastIndex = 0;
+
+    if (regex.test(clean)) return true;
+  }
+
   return norm(clean).includes(norm(wordLabel));
 }
 
-export async function aiContextPack(w: WordItem, opts: { previousText?: string } = {}): Promise<ContextPack> {
-  const wordLabel = w.type === 'phrase' ? phraseCore(w) : w.word;
-  const posLabel = w.pos || (w.type === 'phrase' ? 'phrase' : '');
-  const refExample = w.example || w.senses?.[0]?.example || '';
+function getContextGrammarNote(word: WordItem): string | undefined {
+  const grammar = word.grammar?.[0];
 
-  // Fallback to original context or card data on any error
-  const fallbackPack = (): ContextPack => {
-    const fallbackText = refExample || `In daily life, ${wordLabel} is frequently used to express meaningful situations.`;
-    const fallbackVi = w.vi || `Ngữ cảnh thực tế của ${wordLabel}.`;
-    return {
-      text: fallbackText,
-      vi: fallbackVi,
-      targets: [w.word],
-      grammarNote: w.grammar?.[0] ? `${w.grammar[0].pattern || ''}: ${w.grammar[0].vi || ''}` : undefined,
-      questions: [
-        {
-          kind: 'mcq',
-          q: `Trong đoạn văn trên, “${wordLabel}” mang nghĩa nào?`,
-          options: shuffle([shortVi(w) || w.vi || wordLabel, ...distractors(w, 2, 'vi')]),
-          answer: shortVi(w) || w.vi || wordLabel,
-          explain: `“${wordLabel}” có nghĩa là “${shortVi(w) || w.vi || wordLabel}”.`,
-        },
-      ],
-      created: now(),
-      source: 'ai',
-    };
+  if (!grammar) return undefined;
+
+  const pattern = cleanString(grammar.pattern);
+  const meaning = cleanString(grammar.vi);
+
+  const result = [pattern, meaning].filter(Boolean).join(': ');
+
+  return result || undefined;
+}
+
+function buildAiContextPackResult(
+  word: WordItem,
+  rawText: string,
+  rawVi: string,
+  rawQuestion: {
+    q?: string;
+    answer?: string;
+    distractors?: string[];
+    options?: string[];
+    explain?: string;
+  },
+  grammarNote?: string,
+): ContextPack {
+  const wordLabel = getWordLabel(word);
+  const answer = cleanString(
+    rawQuestion.answer || getWordMeaning(word),
+    500,
+  );
+
+  const wrongCandidates = uniqueStrings(
+    [
+      ...safeArray(rawQuestion.distractors),
+      ...safeArray(rawQuestion.options),
+    ],
+    10,
+  ).filter(item => norm(item) !== norm(answer));
+
+  const wrongOptions = wrongCandidates.slice(0, 2);
+
+  // Only create an MCQ if two genuinely distinct distractors exist.
+  // ContextQuestion.options is optional, so an unreliable quiz is omitted.
+  const questions =
+    answer && wrongOptions.length >= 2
+      ? [
+          {
+            kind: 'mcq' as const,
+            q:
+              cleanString(rawQuestion.q, 500) ||
+              `Trong đoạn văn trên, “${wordLabel}” mang nghĩa nào?`,
+            options: shuffle([answer, ...wrongOptions]),
+            answer,
+            explain:
+              cleanString(rawQuestion.explain, 1000) ||
+              `“${wordLabel}” có nghĩa là “${answer}”.`,
+          },
+        ]
+      : [];
+
+  const result: ContextPack = {
+    text: cleanString(rawText, 3000),
+    vi: cleanString(rawVi, 5000),
+    targets: [word.word],
+    grammarNote: cleanString(grammarNote, 1000) || undefined,
+    questions,
+    created: now(),
+    source: 'ai',
   };
 
-  try {
-    const shortMeaning = shortVi(w) || w.vi || wordLabel;
-    const prompt = `You are an expert English-Vietnamese teacher and lexicographer.
-Generate a completely fresh, natural, cohesive 3-5 sentence English Context Story (45-85 words) focused EXCLUSIVELY on ONE target item:
-- Target keyword: "${wordLabel}"
-- Part of speech: "${posLabel || 'standard usage'}"
+  word.contextPack = result;
+  persistWord(word);
+
+  return result;
+}
+
+function buildLocalContextPack(word: WordItem): ContextPack {
+  const wordLabel = getWordLabel(word);
+  const fallbackText =
+    cleanString(word.example) ||
+    cleanString(word.senses?.[0]?.example) ||
+    `The word "${wordLabel}" is useful in everyday English.`;
+
+  const fallbackVi =
+    cleanString(word.example_vi) ||
+    cleanString(word.vi) ||
+    `Ngữ cảnh sử dụng từ ${wordLabel}.`;
+
+  const result: ContextPack = {
+    text: fallbackText,
+    vi: fallbackVi,
+    targets: [word.word],
+    grammarNote: getContextGrammarNote(word),
+    questions: [],
+    created: now(),
+    source: 'local-template',
+  };
+
+  word.contextPack = result;
+  persistWord(word);
+
+  return result;
+}
+
+export async function aiContextPack(
+  word: WordItem,
+  opts: { previousText?: string } = {},
+): Promise<ContextPack> {
+  const wordLabel = getWordLabel(word);
+  const posLabel = word.pos || (word.type === 'phrase' ? 'phrase' : '');
+  const shortMeaning = getWordMeaning(word);
+
+  if (!aiOn()) {
+    return buildLocalContextPack(word);
+  }
+
+  const prompt = `You are an expert English-Vietnamese teacher.
+
+Create a fresh, cohesive English context story for ONE target item.
+
+TARGET:
+- Word or phrase: "${wordLabel}"
+- Part of speech: "${posLabel}"
 - Vietnamese meaning: "${shortMeaning}"
-${opts.previousText ? `- Use a completely different scenario from: "${opts.previousText}"` : ''}
-Rules:
-1. Feature ONLY "${wordLabel}" as the single target word/phrase.
-2. Context Story must be 3-5 natural sentences.
-3. Provide a full paragraph translation in "vi".
-4. Provide 1 Quiz question with 3 choices (1 correct answer + 2 distractors of exact same part of speech) + short explanation.
-5. Provide grammar analysis in "grammarNote" ONLY if there is a notable grammar/collocation pattern, else "".
-Return ONLY valid JSON (no markdown fences, no extra text):
+- Existing example: "${cleanString(word.example, 500)}"
+
+${opts.previousText
+  ? `Avoid repeating this previous scenario:\n"${cleanString(opts.previousText, 1000)}"`
+  : ''}
+
+REQUIREMENTS:
+1. Write a natural story of 3-5 sentences and 45-85 words.
+2. The target item must appear naturally in the story.
+3. Keep the story focused on the target item.
+4. Translate the complete story into Vietnamese.
+5. Include two distinct and plausible Vietnamese distractors.
+6. The correct answer must match the target's meaning in this context.
+7. Do not create ambiguous answer options.
+8. Add grammarNote only when there is a genuinely useful grammar or collocation pattern.
+
+Return ONLY JSON:
 {
-  "text": "3-5 sentence English story...",
-  "vi": "Bản dịch toàn đoạn tiếng Việt...",
+  "text": "English story",
+  "vi": "Vietnamese translation",
   "grammarNote": "",
   "question": {
-    "q": "Trong đoạn văn trên, “${wordLabel}” mang nghĩa nào?",
+    "q": "Trong đoạn văn trên, từ mục tiêu mang nghĩa gì?",
     "answer": "${shortMeaning}",
-    "distractors": ["đáp án nhiễu 1", "đáp án nhiễu 2"],
-    "explain": "Giải thích ngắn gọn bằng tiếng Việt"
+    "distractors": ["wrong meaning 1", "wrong meaning 2"],
+    "explain": "Vietnamese explanation"
   }
 }`;
 
-    // Directly call Gemini API if key is available or via askAI/providerSample
-    let rawText = '';
-    if (aiOn()) {
-      const res = await askAI(prompt, { tier: 'quick' });
-      rawText = res.text;
-    } else {
-      const res = await fetch('/api/gemini/context', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          word: wordLabel,
-          pos: posLabel,
-          vi: w.vi || '',
-          example: refExample,
-          previousText: opts.previousText || '',
-        }),
-      });
-      const payload = await res.json().catch(() => ({}));
-      if (res.ok && payload?.text && payload?.question?.answer) {
-        rawText = JSON.stringify(payload);
-      } else {
-        throw new Error(payload?.message || 'Gemini API error');
-      }
+  try {
+    const response = await askAI(prompt, { tier: 'quick' });
+    const data = parseAIJson<any>(response.text);
+
+    const question = data?.question || data?.questions?.[0];
+
+    if (!isRecord(data) || !cleanString(data.text) || !isRecord(question)) {
+      throw new Error('AI context pack không đúng định dạng.');
     }
 
-    const cleanedJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-    const pack = parseJSON<any>(cleanedJson);
-    const q0 = pack?.question || pack?.questions?.[0];
-    if (!pack?.text || !q0) {
-      throw new Error('Invalid JSON structure from AI');
+    if (!isValidGeneratedExample(data.text, wordLabel, opts.previousText)) {
+      throw new Error('Context không chứa từ mục tiêu hoặc bị trùng.');
     }
-    if (!isValidGeneratedExample(pack.text, wordLabel, opts.previousText)) {
-      throw new Error('Generated example missing target word or duplicate');
-    }
-    return buildAiContextPackResult(w, pack.text, pack.vi, q0, pack.grammarNote);
-  } catch {
-    // Fallback gracefully to original context / card data without crashing
+
     return buildAiContextPackResult(
-      w,
-      refExample || `In professional environments, ${wordLabel} plays an important role.`,
-      w.vi || `Ngữ cảnh thực tế của ${wordLabel}.`,
-      {
-        q: `Trong đoạn ngữ cảnh trên, từ mục tiêu “${wordLabel}” mang nghĩa gì?`,
-        answer: shortVi(w) || w.vi || wordLabel,
-        distractors: distractors(w, 2, 'vi'),
-        explain: `“${wordLabel}” mang nghĩa “${shortVi(w) || w.vi || wordLabel}”.`,
-      },
-      w.grammar?.[0] ? `${w.grammar[0].pattern || ''}: ${w.grammar[0].vi || ''}` : undefined,
+      word,
+      data.text,
+      data.vi,
+      question,
+      data.grammarNote,
     );
+  } catch (error: any) {
+    // Do not hide cancellation or provider errors by pretending AI succeeded.
+    if (error?.code === 'aborted') throw error;
+
+    // A local example is safer than storing fabricated AI content.
+    const fallback = buildLocalContextPack(word);
+
+    toast(
+      'Chưa tạo được ngữ cảnh AI. Đang dùng ví dụ có sẵn trong thẻ.',
+      'err',
+    );
+
+    return fallback;
   }
 }
 
-/* ================= Universal Contextual Dictionary AI ================= */
+/* =========================================================
+   11. UNIVERSAL CONTEXTUAL DICTIONARY
+========================================================= */
+
 export interface DictionaryAiPayload {
   headword: string;
   lemma: string;
@@ -679,14 +1846,145 @@ export interface DictionaryAiPayload {
   contextExplanation: string;
   usageWarning?: string;
   defEn?: string;
-  viMeanings: { meaning: string; pos: string; isContextMatch: boolean }[];
-  examples: { en: string; vi: string }[];
-  collocations?: { en: string; vi: string }[];
-  phrasalOrIdioms?: { phrase: string; vi: string }[];
+  viMeanings: {
+    meaning: string;
+    pos: string;
+    isContextMatch: boolean;
+  }[];
+  examples: {
+    en: string;
+    vi: string;
+  }[];
+  collocations?: {
+    en: string;
+    vi: string;
+  }[];
+  phrasalOrIdioms?: {
+    phrase: string;
+    vi: string;
+  }[];
   synonyms?: string[];
   antonyms?: string[];
-  wordFamily?: { w: string; pos: string; vi: string }[];
-  commonMistakes?: { wrong: string; right: string; why: string }[];
+  wordFamily?: {
+    w: string;
+    pos: string;
+    vi: string;
+  }[];
+  commonMistakes?: {
+    wrong: string;
+    right: string;
+    why: string;
+  }[];
+}
+
+function normalizeDictionaryPayload(data: any): DictionaryAiPayload {
+  if (!isRecord(data)) {
+    throw new Error('Dữ liệu từ điển không hợp lệ.');
+  }
+
+  const headword = cleanString(data.headword, 200);
+
+  if (!headword) {
+    throw new Error('AI không trả về headword.');
+  }
+
+  const meanings = safeArray(data.viMeanings)
+    .filter(item =>
+      isRecord(item) &&
+      cleanString(item.meaning),
+    )
+    .map(item => ({
+      meaning: cleanString(item.meaning, 500),
+      pos: cleanString(item.pos, 100),
+      isContextMatch: Boolean(item.isContextMatch),
+    }))
+    .slice(0, 10);
+
+  if (!meanings.length) {
+    throw new Error('AI không trả về nghĩa tiếng Việt hợp lệ.');
+  }
+
+  const examples = safeArray(data.examples)
+    .filter(item =>
+      isRecord(item) &&
+      cleanString(item.en),
+    )
+    .map(item => ({
+      en: cleanString(item.en, 1000),
+      vi: cleanString(item.vi, 1000),
+    }))
+    .slice(0, 8);
+
+  const collocations = safeArray(data.collocations)
+    .filter(item =>
+      isRecord(item) &&
+      cleanString(item.en),
+    )
+    .map(item => ({
+      en: cleanString(item.en, 300),
+      vi: cleanString(item.vi, 500),
+    }))
+    .slice(0, 12);
+
+  const phrasalOrIdioms = safeArray(data.phrasalOrIdioms)
+    .filter(item =>
+      isRecord(item) &&
+      cleanString(item.phrase),
+    )
+    .map(item => ({
+      phrase: cleanString(item.phrase, 300),
+      vi: cleanString(item.vi, 500),
+    }))
+    .slice(0, 12);
+
+  const wordFamily = safeArray(data.wordFamily)
+    .filter(item =>
+      isRecord(item) &&
+      cleanString(item.w),
+    )
+    .map(item => ({
+      w: cleanString(item.w, 200),
+      pos: cleanString(item.pos, 50),
+      vi: cleanString(item.vi, 500),
+    }))
+    .slice(0, 12);
+
+  const commonMistakes = safeArray(data.commonMistakes)
+    .filter(item =>
+      isRecord(item) &&
+      cleanString(item.wrong) &&
+      cleanString(item.right),
+    )
+    .map(item => ({
+      wrong: cleanString(item.wrong, 500),
+      right: cleanString(item.right, 500),
+      why: cleanString(item.why, 700),
+    }))
+    .slice(0, 10);
+
+  return {
+    headword,
+    lemma: cleanString(data.lemma, 200) || headword,
+    isPhrase: Boolean(data.isPhrase),
+    phraseSuggestion: cleanString(data.phraseSuggestion, 300) || undefined,
+    ipa: cleanString(data.ipa, 100) || undefined,
+    ipaUs: cleanString(data.ipaUs, 100) || undefined,
+    posInContext: cleanString(data.posInContext, 100),
+    grammarRole: cleanString(data.grammarRole, 500) || undefined,
+    cefr: cleanString(data.cefr, 10) || undefined,
+    contextualMeaning: cleanString(data.contextualMeaning, 1000),
+    contextExplanation: cleanString(data.contextExplanation, 1500),
+    usageWarning: cleanString(data.usageWarning, 1000) || undefined,
+    defEn: cleanString(data.defEn, 1000) || undefined,
+    viMeanings: meanings,
+    examples,
+    collocations,
+    phrasalOrIdioms,
+    synonyms: uniqueStrings(safeArray(data.synonyms), 15),
+    antonyms: uniqueStrings(safeArray(data.antonyms), 15),
+    wordFamily,
+    commonMistakes,
+  };
 }
 
 export async function aiDictionaryLookup(opts: {
@@ -697,66 +1995,118 @@ export async function aiDictionaryLookup(opts: {
   sourceModule: string;
   localHint?: unknown;
 }): Promise<DictionaryAiPayload> {
-  let serverErrorMsg = '';
-  let serverStatus = 0;
+  const selectedText = cleanString(opts.selectedText, 300);
+  const lemma = cleanString(opts.lemma, 300);
+  const sentence = cleanString(opts.sentence, 2000);
+  const paragraph = cleanString(opts.paragraph, 4000);
 
-  try {
-    const res = await fetch('/api/gemini/dictionary', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(opts),
-    });
-    serverStatus = res.status;
-    const payload = await res.json().catch(() => ({}));
-    if (res.ok && payload?.headword && Array.isArray(payload?.viMeanings)) {
-      return payload as DictionaryAiPayload;
-    }
-    serverErrorMsg = payload?.message || `Lỗi máy chủ (${res.status})`;
-  } catch (err: any) {
-    serverErrorMsg = err?.message || 'Không kết nối được máy chủ AI';
+  if (!selectedText && !lemma) {
+    throw makeAIError(
+      'bad_request',
+      'Không có từ hoặc cụm từ được chọn để tra cứu.',
+    );
   }
 
-  if (serverStatus === 503 && aiOn()) {
-    const prompt = `You are a contextual English-Vietnamese dictionary engine.
-Selected text: "${opts.selectedText}"
-Candidate lemma: "${opts.lemma}"
-Sentence: "${opts.sentence}"
-Paragraph: "${opts.paragraph.slice(0, 600)}"
-Module: "${opts.sourceModule}"
-${opts.localHint ? `Local dictionary hint: ${JSON.stringify(opts.localHint).slice(0, 800)}` : ''}
+  if (!aiOn()) {
+    throw makeAIError(
+      'not_available',
+      'Chưa cài API key. Hãy dùng dữ liệu từ điển local hoặc nhập API key trong Cài đặt AI.',
+    );
+  }
 
-Return ONLY valid JSON with:
+  const prompt = `You are a contextual English-Vietnamese dictionary engine.
+
+Analyze the selected English word or phrase in its actual sentence.
+
+SELECTED TEXT:
+"${selectedText}"
+
+CANDIDATE LEMMA:
+"${lemma}"
+
+SENTENCE:
+"${sentence}"
+
+PARAGRAPH:
+"${paragraph.slice(0, 2500)}"
+
+SOURCE MODULE:
+"${cleanString(opts.sourceModule, 100)}"
+
+${opts.localHint
+  ? `LOCAL DICTIONARY HINT:\n${JSON.stringify(opts.localHint).slice(0, 1500)}`
+  : ''}
+
+Return ONLY valid JSON:
 {
-  "headword": "base headword/phrase",
-  "lemma": "base lemma",
-  "isPhrase": true|false,
-  "phraseSuggestion": "full phrase if user selected partial phrase in sentence, else ''",
-  "ipa": "/.../",
-  "ipaUs": "/.../",
+  "headword": "standard dictionary headword",
+  "lemma": "base form",
+  "isPhrase": false,
+  "phraseSuggestion": "",
+  "ipa": "",
+  "ipaUs": "",
   "posInContext": "part of speech in this sentence",
-  "grammarRole": "grammatical form/role in sentence in Vietnamese",
-  "cefr": "A1..C2 or ''",
-  "contextualMeaning": "concise Vietnamese meaning in this sentence",
-  "contextExplanation": "concise Vietnamese explanation of why it fits (or note if context missing)",
-  "usageWarning": "Vietnamese warning if unnatural/wrong in sentence, else ''",
-  "defEn": "short English learner definition",
-  "viMeanings": [{"meaning": "...", "pos": "...", "isContextMatch": true}],
-  "examples": [{"en": "...", "vi": "..."}],
-  "collocations": [{"en": "...", "vi": "..."}],
-  "phrasalOrIdioms": [{"phrase": "...", "vi": "..."}],
-  "synonyms": ["..."],
-  "antonyms": ["..."],
-  "wordFamily": [{"w": "...", "pos": "...", "vi": "..."}],
-  "commonMistakes": [{"wrong": "...", "right": "...", "why": "..."}]
-}
-Rules: NEVER fabricate IPA, collocations, or synonyms if uncertain; use [] or "" instead.`;
-    const res = await askAI(prompt, { tier: 'quick' });
-    const parsed = parseJSON<DictionaryAiPayload>(res.text);
-    if (!parsed?.headword || !Array.isArray(parsed?.viMeanings)) {
-      throw new Error('Phản hồi từ điển AI chưa đúng định dạng.');
+  "grammarRole": "Vietnamese grammatical role in this sentence",
+  "cefr": "A1|A2|B1|B2|C1|C2 or empty",
+  "contextualMeaning": "Vietnamese meaning in this context",
+  "contextExplanation": "Why this meaning and grammatical role fit the sentence",
+  "usageWarning": "",
+  "defEn": "Simple learner-friendly English definition",
+  "viMeanings": [
+    {
+      "meaning": "Vietnamese meaning",
+      "pos": "part of speech",
+      "isContextMatch": true
     }
-    return parsed;
-  }
+  ],
+  "examples": [
+    {
+      "en": "Natural English example",
+      "vi": "Vietnamese translation"
+    }
+  ],
+  "collocations": [
+    {
+      "en": "Common collocation",
+      "vi": "Vietnamese meaning"
+    }
+  ],
+  "phrasalOrIdioms": [
+    {
+      "phrase": "Related phrase",
+      "vi": "Vietnamese meaning"
+    }
+  ],
+  "synonyms": [],
+  "antonyms": [],
+  "wordFamily": [
+    {
+      "w": "related word",
+      "pos": "part of speech",
+      "vi": "Vietnamese meaning"
+    }
+  ],
+  "commonMistakes": [
+    {
+      "wrong": "incorrect usage",
+      "right": "correct usage",
+      "why": "Vietnamese explanation"
+    }
+  ]
+}
 
-  throw { code: 'provider_error', message: serverErrorMsg || 'Chưa tra cứu được ngữ cảnh qua Gemini API.' };
+IMPORTANT RULES:
+1. Prioritize the meaning in the actual sentence.
+2. Distinguish the dictionary form from the inflected form.
+3. If the selected text belongs to a phrasal verb or fixed expression, identify the full expression when supported by context.
+4. Do not invent IPA, CEFR, collocations, synonyms, or etymology.
+5. If uncertain, return empty strings or empty arrays.
+6. Keep explanations concise and useful for learners.
+7. Do not claim an expression is incorrect unless there is a clear grammatical or usage reason.`;
+
+  const result = await askAI(prompt, { tier: 'quick' });
+
+  const parsed = parseAIJson<any>(result.text);
+
+  return normalizeDictionaryPayload(parsed);
 }
