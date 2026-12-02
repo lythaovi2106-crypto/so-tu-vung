@@ -1,0 +1,10 @@
+{
+  "name": "Sổ Từ Vựng",
+  "description": "Ứng dụng học từ vựng và ngữ pháp tiếng Anh theo phương pháp lặp lại ngắt quãng FSRS-5, Bảng tin từ vựng vô hạn, ngữ cảnh thực tế, trò chơi và lộ trình Hackers TOEIC 30 ngày.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

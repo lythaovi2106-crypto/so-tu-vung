@@ -1,0 +1,6 @@
+{
+  "summary": "Kế hoạch kiến trúc và nâng cấp toàn diện ứng dụng Sổ Từ Vựng lên nền tảng web chính (React + Vite), tách riêng tab Bảng Tin Từ Vựng (Infinite Social Vocabulary Feed) với 5 dạng thẻ tương tác, thuật toán phân phối đa dạng hóa, Popover điều khiển lặp âm thanh chủ động, cơ chế chấm Shadowing kết hợp micro + tự xác nhận, sửa toàn bộ lỗi hiển thị/lộ đáp án cũ và bảo toàn 100% dữ liệu học tập hiện có.",
+  "updatedAt": "2026-12-01T11:16:35.513852202Z",
+  "requestFeedback": true,
+  "userFacing": true
+}
