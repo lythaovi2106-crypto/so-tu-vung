@@ -37,6 +37,8 @@ import {
 } from './legacy/views';
 import { HomeView } from './views/HomeView';
 import { NewsfeedView } from './views/NewsfeedView';
+import { DictionaryToolbar } from './components/Toolbar';
+import { DictionaryDrawer } from './components/Drawer';
 
 const LEGACY_ROUTES: Record<Exclude<RouteKey, 'home' | 'feed'>, (main: HTMLElement) => void> = {
   study: viewStudy,
@@ -77,6 +79,8 @@ export default function App() {
   const [route, setRoute] = useState<RouteKey>(() => parseHashRoute());
   const [renderNonce, setRenderNonce] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
+const [dictOpen, setDictOpen] = useState(false);
+const [dictSelected, setDictSelected] = useState('');
   const legacyRef = useRef<HTMLDivElement | null>(null);
 
   // Sync S.route immediately
@@ -365,6 +369,7 @@ export default function App() {
         </nav>
 
         <main tabIndex={-1}>
+      <DictionaryToolbar onLookup={(text) => { setDictSelected(text); setDictOpen(true); }} />
           {route === 'home' ? (
             <div className="page-transition-enter">
               <HomeView />
@@ -382,6 +387,10 @@ export default function App() {
             />
           )}
         </main>
+      {dictOpen && (
+        <DictionaryDrawer open={dictOpen} selectedText={dictSelected} onClose={() => setDictOpen(false)} />
+      )}
+
       </div>
 
       {moreOpen && (

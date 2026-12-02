@@ -292,6 +292,7 @@ export const NewsfeedView: React.FC = () => {
     });
     try {
       const pack = await aiContextPack(w, { previousText: post.microContext?.text });
+      const q0 = pack.questions[0];
       setPosts(prev =>
         prev.map(p =>
           p.postId === post.postId && p.microContext
@@ -301,15 +302,26 @@ export const NewsfeedView: React.FC = () => {
                 microContext: {
                   ...p.microContext,
                   text: pack.text,
+                  textVi: pack.vi,
                   vi: pack.vi || p.microContext.vi,
                   source: 'ai',
                   variantIdx: p.microContext.variantIdx + 1,
+                  grammarNote: pack.grammarNote || p.microContext.grammarNote,
+                  quiz: q0 ? {
+                    q: q0.q,
+                    options: (q0.options || []).map(optLabel => ({
+                      label: optLabel,
+                      isCorrect: optLabel === q0.answer
+                    })),
+                    answer: q0.answer,
+                    explain: q0.explain || '',
+                  } : p.microContext.quiz,
                 },
               }
             : p,
         ),
       );
-      toast(`Đã tạo ví dụ mới cho “${w.word}”.`, 'ok');
+      toast(`Đã tạo ngữ cảnh mới cho “${w.word}”.`, 'ok');
     } catch (err: any) {
       const msg = err?.message || 'Chưa gọi được Gemini API. Hãy kiểm tra cấu hình AI trong Cài đặt.';
       setContextErrors(prev => ({ ...prev, [post.postId]: msg }));

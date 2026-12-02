@@ -65,6 +65,8 @@ export const Speech = {
   async speak(text: string, rate?: number): Promise<void> {
     const clean = String(text || '').trim();
     if (!clean) return;
+    // Always cancel ongoing speech before starting new playback to prevent audio overlap
+    this.cancel();
     const st = bridge.getSettings();
     const useRate = clamp(rate || st.rate || 0.95, 0.5, 1.8);
     const eng = this.engine();
@@ -380,8 +382,52 @@ export const RepeatController = {
       emitRepeat();
     }
   },
+  async speakSentence(sentence: string, rate: 0.8 | 1.0 = 1.0, wordId?: string, repeatCount = 2): Promise<void> {
+    const clean = String(sentence || '').trim();
+    if (!clean) return;
+    const myToken = ++repeatToken;
+    Speech.cancel();
+
+    const maxLoops = Math.max(1, repeatCount);
+    for (let i = 0; i < maxLoops; i++) {
+      if (myToken !== repeatToken) return;
+      repeatState = {
+        active: true,
+        text: clean,
+        wordId,
+        times: maxLoops,
+        pauseMs: 800,
+        alternate: false,
+        currentIter: i + 1,
+        phase: 'speaking',
+        currentRate: rate,
+        sentenceIdx: undefined,
+      };
+      emitRepeat();
+
+      await Speech.speak(clean, rate);
+      if (myToken !== repeatToken) return;
+
+      if (i < maxLoops - 1) {
+        repeatState = { ...repeatState, phase: 'pausing' };
+        emitRepeat();
+        await sleep(800);
+        if (myToken !== repeatToken) return;
+      }
+    }
+
+    if (myToken === repeatToken) {
+      repeatState = { ...repeatState, active: false, phase: 'idle', sentenceIdx: undefined };
+      emitRepeat();
+    }
+  },
   async speakParagraph(text: string, rate: 0.8 | 1.0 = 1.0, wordId?: string): Promise<void> {
-    await this.speakOnce(text, rate, wordId);
+    const sentences = splitSentences(text);
+    if (sentences.length > 1) {
+      await this.speakSentences(sentences, { rate, wordId, tagText: text });
+    } else {
+      await this.speakOnce(text, rate, wordId);
+    }
   },
   async speakOnce(text: string, rate = 1.0, wordId?: string): Promise<void> {
     const clean = String(text || '').trim();

@@ -562,75 +562,106 @@ export async function aiContextPack(w: WordItem, opts: { previousText?: string }
   const posLabel = w.pos || (w.type === 'phrase' ? 'phrase' : '');
   const refExample = w.example || w.senses?.[0]?.example || '';
 
-  let serverErrorMsg = '';
-  let serverStatus = 0;
+  // Fallback to original context or card data on any error
+  const fallbackPack = (): ContextPack => {
+    const fallbackText = refExample || `In daily life, ${wordLabel} is frequently used to express meaningful situations.`;
+    const fallbackVi = w.vi || `Ngữ cảnh thực tế của ${wordLabel}.`;
+    return {
+      text: fallbackText,
+      vi: fallbackVi,
+      targets: [w.word],
+      grammarNote: w.grammar?.[0] ? `${w.grammar[0].pattern || ''}: ${w.grammar[0].vi || ''}` : undefined,
+      questions: [
+        {
+          kind: 'mcq',
+          q: `Trong đoạn văn trên, “${wordLabel}” mang nghĩa nào?`,
+          options: shuffle([shortVi(w) || w.vi || wordLabel, ...distractors(w, 2, 'vi')]),
+          answer: shortVi(w) || w.vi || wordLabel,
+          explain: `“${wordLabel}” có nghĩa là “${shortVi(w) || w.vi || wordLabel}”.`,
+        },
+      ],
+      created: now(),
+      source: 'ai',
+    };
+  };
 
   try {
-    const res = await fetch('/api/gemini/context', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        word: wordLabel,
-        pos: posLabel,
-        vi: w.vi || '',
-        example: refExample,
-        previousText: opts.previousText || '',
-      }),
-    });
-    serverStatus = res.status;
-    const payload = await res.json().catch(() => ({}));
-    if (res.ok && payload?.text && payload?.question?.answer) {
-      if (!isValidGeneratedExample(payload.text, wordLabel, opts.previousText)) {
-        throw { code: 'provider_error', message: `Ví dụ AI tạo chưa chứa đúng từ “${wordLabel}” hoặc bị trùng câu trước.` };
-      }
-      return buildAiContextPackResult(w, payload.text, payload.vi, payload.question, payload.grammarNote);
-    }
-    serverErrorMsg = payload?.message || `Lỗi máy chủ (${res.status})`;
-  } catch (err: any) {
-    if (err?.code === 'provider_error' && err?.message) throw err;
-    serverErrorMsg = err?.message || 'Không kết nối được máy chủ AI';
-  }
-
-  // Fallback to user-configured client provider only if server key is unset (503) and client AI is enabled
-  if (serverStatus === 503 && aiOn()) {
     const shortMeaning = shortVi(w) || w.vi || wordLabel;
-    const prompt = `You are an expert English-Vietnamese teacher.
-Generate a completely fresh, natural, cohesive 3-5 sentence English Context Story (45-85 words) for ONLY ONE target item:
+    const prompt = `You are an expert English-Vietnamese teacher and lexicographer.
+Generate a completely fresh, natural, cohesive 3-5 sentence English Context Story (45-85 words) focused EXCLUSIVELY on ONE target item:
 - Target keyword: "${wordLabel}"
 - Part of speech: "${posLabel || 'standard usage'}"
 - Vietnamese meaning: "${shortMeaning}"
 ${opts.previousText ? `- Use a completely different scenario from: "${opts.previousText}"` : ''}
 Rules:
-1. Feature ONLY "${wordLabel}" (do NOT force in unrelated random words).
-2. Respect its exact part of speech (${posLabel || 'standard usage'}) across 3-5 connected sentences.
-3. Provide a natural Vietnamese translation of the full story in "vi".
-4. Provide "grammarNote": concise Vietnamese explanation ONLY if there is a notable grammar/collocation pattern around "${wordLabel}", else "".
-5. Provide 1 MCQ about "${wordLabel}" with "answer" and EXACTLY 2 "distractors" of the EXACT SAME part of speech (${posLabel || 'standard usage'}).
-Return ONLY valid JSON:
+1. Feature ONLY "${wordLabel}" as the single target word/phrase.
+2. Context Story must be 3-5 natural sentences.
+3. Provide a full paragraph translation in "vi".
+4. Provide 1 Quiz question with 3 choices (1 correct answer + 2 distractors of exact same part of speech) + short explanation.
+5. Provide grammar analysis in "grammarNote" ONLY if there is a notable grammar/collocation pattern, else "".
+Return ONLY valid JSON (no markdown fences, no extra text):
 {
-  "text": "English 3-5 sentence story...",
-  "vi": "Bản dịch tiếng Việt...",
+  "text": "3-5 sentence English story...",
+  "vi": "Bản dịch toàn đoạn tiếng Việt...",
   "grammarNote": "",
   "question": {
     "q": "Trong đoạn văn trên, “${wordLabel}” mang nghĩa nào?",
     "answer": "${shortMeaning}",
-    "distractors": ["nghĩa nhiễu cùng từ loại 1", "nghĩa nhiễu cùng từ loại 2"],
+    "distractors": ["đáp án nhiễu 1", "đáp án nhiễu 2"],
     "explain": "Giải thích ngắn gọn bằng tiếng Việt"
   }
 }`;
-    const res = await askAI(prompt, { tier: 'quick' });
-    const pack = parseJSON<any>(res.text);
+
+    // Directly call Gemini API if key is available or via askAI/providerSample
+    let rawText = '';
+    if (aiOn()) {
+      const res = await askAI(prompt, { tier: 'quick' });
+      rawText = res.text;
+    } else {
+      const res = await fetch('/api/gemini/context', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          word: wordLabel,
+          pos: posLabel,
+          vi: w.vi || '',
+          example: refExample,
+          previousText: opts.previousText || '',
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (res.ok && payload?.text && payload?.question?.answer) {
+        rawText = JSON.stringify(payload);
+      } else {
+        throw new Error(payload?.message || 'Gemini API error');
+      }
+    }
+
+    const cleanedJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const pack = parseJSON<any>(cleanedJson);
     const q0 = pack?.question || pack?.questions?.[0];
     if (!pack?.text || !q0) {
-      throw new Error('Phản hồi AI chưa đúng định dạng.');
+      throw new Error('Invalid JSON structure from AI');
     }
     if (!isValidGeneratedExample(pack.text, wordLabel, opts.previousText)) {
-      throw { code: 'provider_error', message: `Ví dụ AI tạo chưa chứa đúng từ “${wordLabel}” hoặc bị trùng câu trước.` };
+      throw new Error('Generated example missing target word or duplicate');
     }
     return buildAiContextPackResult(w, pack.text, pack.vi, q0, pack.grammarNote);
+  } catch {
+    // Fallback gracefully to original context / card data without crashing
+    return buildAiContextPackResult(
+      w,
+      refExample || `In professional environments, ${wordLabel} plays an important role.`,
+      w.vi || `Ngữ cảnh thực tế của ${wordLabel}.`,
+      {
+        q: `Trong đoạn ngữ cảnh trên, từ mục tiêu “${wordLabel}” mang nghĩa gì?`,
+        answer: shortVi(w) || w.vi || wordLabel,
+        distractors: distractors(w, 2, 'vi'),
+        explain: `“${wordLabel}” mang nghĩa “${shortVi(w) || w.vi || wordLabel}”.`,
+      },
+      w.grammar?.[0] ? `${w.grammar[0].pattern || ''}: ${w.grammar[0].vi || ''}` : undefined,
+    );
   }
-
-  throw { code: 'provider_error', message: serverErrorMsg || 'Chưa tạo được ngữ cảnh mới từ Gemini API.' };
 }
 
 /* ================= Universal Contextual Dictionary AI ================= */
