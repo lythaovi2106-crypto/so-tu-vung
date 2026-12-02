@@ -4,7 +4,7 @@ import { type PostRatingStatus } from '../components/feed/FeedActionBar';
 import { FeedHeader } from '../components/feed/FeedHeader';
 import { FeedPostCard } from '../components/feed/FeedPostCard';
 import { checkFillBlankAnswer } from '../components/feed/FeedQuizFormats';
-import { aiContextPack } from '../core/ai';
+import { aiContextPack, aiOn } from '../core/ai';
 import {
   FeedState,
   countAvailableSessionPosts,
@@ -62,11 +62,13 @@ export const NewsfeedView: React.FC = () => {
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const prevWordCountRef = useRef<number>(S.words.size);
+  const autoGenAttemptedRef = useRef<Set<string>>(new Set());
 
   const resetAndGenerate = useCallback((nextFilter: FeedFilter, nextNav: FeedNavMode) => {
     RepeatController.stop();
     setActiveAudioPostId(null);
     setPopover(null);
+    autoGenAttemptedRef.current.clear();
     FeedState.refreshSession();
     const res = generateFeedBatch([], nextFilter, BATCH_SIZE, nextNav);
     setPosts(res.posts);
@@ -283,7 +285,7 @@ export const NewsfeedView: React.FC = () => {
     });
   }, []);
 
-  const handleRegenerateContext = useCallback(async (post: FeedPost, w: WordItem) => {
+  const handleRegenerateContext = useCallback(async (post: FeedPost, w: WordItem, silent = false) => {
     setContextLoading(prev => ({ ...prev, [post.postId]: true }));
     setContextErrors(prev => {
       const next = { ...prev };
@@ -307,21 +309,25 @@ export const NewsfeedView: React.FC = () => {
                   source: 'ai',
                   variantIdx: p.microContext.variantIdx + 1,
                   grammarNote: pack.grammarNote || p.microContext.grammarNote,
-                  quiz: q0 ? {
-                    q: q0.q,
-                    options: (q0.options || []).map(optLabel => ({
-                      label: optLabel,
-                      isCorrect: optLabel === q0.answer
-                    })),
-                    answer: q0.answer,
-                    explain: q0.explain || '',
-                  } : p.microContext.quiz,
+                  quiz: q0
+                    ? {
+                        q: q0.q,
+                        options: (q0.options || []).map(optLabel => ({
+                          label: optLabel,
+                          isCorrect: optLabel === q0.answer,
+                        })),
+                        answer: q0.answer,
+                        explain: q0.explain || '',
+                      }
+                    : p.microContext.quiz,
                 },
               }
             : p,
         ),
       );
-      toast(`Đã tạo ngữ cảnh mới cho “${w.word}”.`, 'ok');
+      if (!silent) {
+        toast(`Đã tạo ngữ cảnh mới cho “${w.word}”.`, 'ok');
+      }
     } catch (err: any) {
       const msg = err?.message || 'Chưa gọi được Gemini API. Hãy kiểm tra cấu hình AI trong Cài đặt.';
       setContextErrors(prev => ({ ...prev, [post.postId]: msg }));
@@ -329,6 +335,27 @@ export const NewsfeedView: React.FC = () => {
       setContextLoading(prev => ({ ...prev, [post.postId]: false }));
     }
   }, []);
+
+  // Tự động gọi AI tạo đoạn truyện ngữ cảnh 3-5 câu cho thẻ micro_context mới xuất hiện
+  useEffect(() => {
+    if (!aiOn()) return;
+    const isAnyLoading = Object.values(contextLoading).some(Boolean);
+    if (isAnyLoading) return;
+
+    const pendingPost = posts.find(
+      p =>
+        p.type === 'micro_context' &&
+        p.microContext?.source !== 'ai' &&
+        !autoGenAttemptedRef.current.has(p.postId),
+    );
+    if (!pendingPost) return;
+
+    const w = S.words.get(pendingPost.wordId);
+    if (!w) return;
+
+    autoGenAttemptedRef.current.add(pendingPost.postId);
+    handleRegenerateContext(pendingPost, w, true);
+  }, [posts, contextLoading, handleRegenerateContext]);
 
   const handleToggleSpoiler = useCallback((postId: string) => {
     setRevealedSpoilers(prev => ({ ...prev, [postId]: !prev[postId] }));
