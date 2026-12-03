@@ -133,6 +133,7 @@ export interface WordItem {
   freq: string;
   def_en: string;
   core: string;
+  meaning?: string;
   vi: string;
   suggest: string[];
   example: string;
@@ -170,6 +171,7 @@ export interface WordItem {
   asp: Record<string, number>;
   deck: string;
   starred: boolean;
+  lapses?: number;
   created: number;
   upd?: number;
   srs: SrsState;
@@ -178,6 +180,7 @@ export interface WordItem {
   introDay?: string;
   parent?: string;
   gameWrong?: number;
+  feedFuzzy?: boolean;
   hk?: string;
   hkLv?: string;
   def_vi_ai?: string;
@@ -330,12 +333,15 @@ export interface FeedDiscoveryPayload {
   defEn?: string;
   example?: string;
   exampleVi?: string;
+  grammarCore?: string;
+  grammarForms?: { label: string; formula: string }[];
 }
 
 export interface FeedGuessMeaningPayload {
   word: string;
   ipa: string;
   pos: string;
+  prompt?: string;
   options: FeedChoiceOption[];
   correctAnswer: string;
   explain: string;
@@ -429,6 +435,7 @@ export interface FeedFillBlankPayload {
 
 export interface FeedCommonMistakesPayload {
   targetWord: string;
+  prompt?: string;
   options: {
     text: string;
     isCorrect: boolean;

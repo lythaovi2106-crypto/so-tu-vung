@@ -1,5 +1,4 @@
 import { FSRS } from './fsrs';
-import { isLexical } from './sampleData';
 import {
   S,
   addLog,
@@ -8,7 +7,6 @@ import {
   isDue,
   persistWord,
   stateOf,
-  wordsInDeck,
 } from './store';
 import type {
   FeedChoiceOption,
@@ -24,7 +22,6 @@ import {
   now,
   phraseCore,
   posGroup,
-  shortVi,
   termRegex,
 } from './utils';
 
@@ -233,6 +230,7 @@ class FeedEngineState {
     const w = S.words.get(wordId);
     if (!w) return null;
 
+    w.feedFuzzy = true;
     w.srs = FSRS.schedule(w.srs, 1, now(), S.profile.settings.retention);
     persistWord(w);
     addLog('r', 1);
@@ -252,6 +250,48 @@ class FeedEngineState {
 }
 
 export const FeedState = new FeedEngineState();
+
+function isFeedableWord(w: Partial<WordItem>): w is WordItem {
+  return ['word', 'phrase', 'grammar', 'gcard'].includes(w.type || 'word');
+}
+
+function feedMeaning(w: WordItem): string {
+  return String(
+    w.vi ||
+      w.core ||
+      w.meaning ||
+      w.note ||
+      w.uses?.[0]?.when ||
+      w.form?.[0]?.formula ||
+      w.word ||
+      '',
+  )
+    .split(';')[0]
+    .trim();
+}
+
+function wordsInFeedScope(scope: string): WordItem[] {
+  const allWords = [...S.words.values()].filter(w => !w.suspended);
+  if (!scope || scope === 'all') return allWords;
+
+  let deckIds: Set<string> | null = null;
+  if (scope.startsWith('m:')) {
+    deckIds = new Set(scope.slice(2).split(',').filter(Boolean));
+  } else if (scope.startsWith('f:')) {
+    const folderId = scope.slice(2);
+    deckIds = new Set(
+      (S.profile.decks || [])
+        .filter(deck => deck.folder === folderId)
+        .map(deck => deck.id),
+    );
+  } else if (scope.startsWith('d:')) {
+    deckIds = new Set([scope.slice(2)]);
+  } else if ((S.profile.decks || []).some(deck => deck.id === scope)) {
+    deckIds = new Set([scope]);
+  }
+
+  return deckIds ? allWords.filter(w => deckIds!.has(deckOf(w))) : allWords;
+}
 
 /* ================= Inline Word Tokenizer ================= */
 
@@ -380,7 +420,7 @@ export function collectWordExamplePairs(
     const cleanVi = String(vi || '').trim();
 
     if (!cleanEn || cleanEn.length < 6) return;
-    if (!containsTargetTerm(cleanEn, w)) return;
+    if (!['grammar', 'gcard'].includes(w.type) && !containsTargetTerm(cleanEn, w)) return;
     if (requireTranslation && !cleanVi) return;
 
     const key = norm(cleanEn);
@@ -403,6 +443,12 @@ export function collectWordExamplePairs(
   if (!requireTranslation) {
     (w.grammar || []).forEach(g => {
       if (g.example) push(g.example, '');
+    });
+  }
+
+  if (['grammar', 'gcard'].includes(w.type)) {
+    (w.uses || []).forEach(use => {
+      if (use.example) push(use.example, use.example_vi);
     });
   }
 
@@ -473,7 +519,15 @@ function getValidCollocations(w: WordItem) {
 }
 
 function getValidMistakes(w: WordItem) {
-  return (w.mistakes || []).filter(m => {
+  const fromExercises = (w.exercises || [])
+    .filter(ex => ex.kind === 'fix' && ex.q && ex.answer)
+    .map(ex => ({
+      wrong: ex.q,
+      right: ex.answer,
+      why: ex.explain || feedMeaning(w),
+    }));
+
+  return [...(w.mistakes || []), ...fromExercises].filter(m => {
     const wrong = String(m.wrong || '').trim();
     const right = String(m.right || '').trim();
     const why = String(m.why || '').trim();
@@ -603,6 +657,53 @@ function validateContextQuiz(q: {
   };
 }
 
+function getGrammarMcq(w: WordItem) {
+  return (w.exercises || []).find(ex => {
+    if (ex.kind !== 'mcq' || !String(ex.q || '').trim()) return false;
+    const answer = norm(ex.answer);
+    const options = (ex.options || []).map(norm).filter(Boolean);
+    return Boolean(answer && options.includes(answer) && new Set(options).size >= 2);
+  });
+}
+
+function getGrammarCloze(w: WordItem) {
+  return (w.exercises || []).find(ex => {
+    if (!['cloze', 'transform'].includes(ex.kind) || !ex.q || !ex.answer) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function grammarExerciseChoices(
+  w: WordItem,
+  exercise: NonNullable<ReturnType<typeof getGrammarMcq>>,
+  pool: WordItem[],
+  rng: () => number,
+  index?: FeedGenerationIndex,
+): FeedChoiceOption[] | null {
+  const answer = String(exercise.answer || '').trim();
+  const answerNorm = norm(answer);
+  const choices = [...new Set((exercise.options || []).map(x => String(x || '').trim()).filter(Boolean))]
+    .filter(x => norm(x) !== answerNorm)
+    .slice(0, 2);
+  if (choices.length < 2) {
+    choices.push(
+      ...pickRealDistractors(w, 2 - choices.length, 'word', pool, rng, index).filter(
+        option => norm(option) !== answerNorm && !choices.some(x => norm(x) === norm(option)),
+      ),
+    );
+  }
+  if (!answer || choices.length < 2) return null;
+  return seededShuffle(
+    [
+      { label: answer, isCorrect: true },
+      ...choices.slice(0, 2).map(label => ({ label, isCorrect: false })),
+    ],
+    rng,
+  );
+}
+
 /* ================= Real-DB Distractor Picker ================= */
 
 interface FeedWordBuckets {
@@ -657,7 +758,7 @@ export function pickRealDistractors(
   if (n <= 0) return [];
 
   const targetPos = posGroup(w.pos || (w.type === 'phrase' ? 'phr' : ''));
-  const targetVal = field === 'vi' ? shortVi(w) : wordTerm(w);
+  const targetVal = field === 'vi' ? feedMeaning(w) : wordTerm(w);
   const targetNorm = norm(targetVal);
 
   if (!targetNorm) return [];
@@ -672,7 +773,7 @@ export function pickRealDistractors(
 
   const allLexical =
     index?.allLexical ||
-    [...S.words.values()].filter(x => isLexical(x));
+    [...S.words.values()].filter(x => isFeedableWord(x));
   const wordIndex = index || createFeedGenerationIndex(allLexical);
   const usePoolFirst = pool !== allLexical && pool.length > 0;
   const poolBuckets = usePoolFirst ? indexFeedWords(pool) : wordIndex.buckets;
@@ -701,8 +802,8 @@ export function pickRealDistractors(
       const x = list[(start + i) % list.length];
       if (visitedIds.has(x.id)) continue;
       visitedIds.add(x.id);
-      if (x.id === w.id || !isLexical(x)) continue;
-      const val = field === 'vi' ? shortVi(x) : wordTerm(x);
+      if (x.id === w.id || !isFeedableWord(x)) continue;
+      const val = field === 'vi' ? feedMeaning(x) : wordTerm(x);
       const cleanVal = String(val || '').trim();
       const nv = norm(cleanVal);
 
@@ -712,8 +813,8 @@ export function pickRealDistractors(
 
       if (
         field === 'word' &&
-        shortVi(x) &&
-        norm(shortVi(x)) === norm(shortVi(w))
+        feedMeaning(x) &&
+        norm(feedMeaning(x)) === norm(feedMeaning(w))
       ) {
         continue;
       }
@@ -732,6 +833,7 @@ export function pickRealDistractors(
     tryPickFrom(sameTypePool);
     if (out.length < n && usePoolFirst) tryPickFrom(sameTypeAll);
   }
+  if (out.length < n) tryPickFrom(wordIndex.allLexical);
 
   return out;
 }
@@ -750,11 +852,11 @@ export function isWordValidForFormat(
   pool: WordItem[],
   index?: FeedGenerationIndex,
 ): boolean {
-  if (!w || !w.id || !String(w.word || '').trim() || !isLexical(w)) {
+  if (!w || !w.id || !String(w.word || '').trim() || !isFeedableWord(w)) {
     return false;
   }
 
-  const meaning = shortVi(w);
+  const meaning = feedMeaning(w);
 
   switch (format) {
     case 'discovery': {
@@ -762,6 +864,9 @@ export function isWordValidForFormat(
     }
 
     case 'guess_meaning': {
+      if (['grammar', 'gcard'].includes(w.type) && getGrammarMcq(w)) {
+        return true;
+      }
       if (!meaning) return false;
       return pickRealDistractors(w, 2, 'vi', pool, undefined, index).length >= 2;
     }
@@ -796,6 +901,9 @@ export function isWordValidForFormat(
     }
 
     case 'fill_blank': {
+      if (['grammar', 'gcard'].includes(w.type) && getGrammarCloze(w)) {
+        return true;
+      }
       if (!meaning) return false;
       return getClozeCandidates(w, true).length > 0;
     }
@@ -805,7 +913,7 @@ export function isWordValidForFormat(
     }
 
     case 'smart_review': {
-      return Boolean(meaning) && (w.srs?.state || 0) > 0;
+      return Boolean(meaning) && ((w.srs?.state || 0) > 0 || (w.srs?.reps || 0) > 0);
     }
   }
 }
@@ -876,7 +984,7 @@ export function buildFeedPostForType(
 
   const postId = `post_${++FeedState.seq}_${w.id}_${type}`;
   const term = wordTerm(w);
-  const meaning = shortVi(w);
+  const meaning = feedMeaning(w);
 
   switch (type) {
     case 'discovery': {
@@ -893,17 +1001,30 @@ export function buildFeedPostForType(
           ipaUs: w.ipa_us || '',
           pos: w.pos || '',
           cefr: w.cefr || '',
-          vi: w.vi || meaning,
+          vi: meaning,
           defEn: w.def_en ? String(w.def_en).trim() : undefined,
           example: chosenEx?.en,
           exampleVi: chosenEx?.vi || undefined,
+          grammarCore: ['grammar', 'gcard'].includes(w.type)
+            ? w.core || w.note || undefined
+            : undefined,
+          grammarForms: ['grammar', 'gcard'].includes(w.type)
+            ? (w.form || []).filter(form => form.formula).slice(0, 3)
+            : undefined,
         },
       };
     }
 
     case 'guess_meaning': {
-      const wrongs = pickRealDistractors(w, 2, 'vi', pool, rng, index);
-      const options = buildQuizOptions(meaning, wrongs, rng);
+      const grammarExercise =
+        ['grammar', 'gcard'].includes(w.type) ? getGrammarMcq(w) : undefined;
+      const options = grammarExercise
+        ? grammarExerciseChoices(w, grammarExercise, pool, rng, index)
+        : buildQuizOptions(
+            meaning,
+            pickRealDistractors(w, 2, 'vi', pool, rng, index),
+            rng,
+          );
       if (!options) return null;
 
       const pairs = collectWordExamplePairs(w, false);
@@ -915,9 +1036,12 @@ export function buildFeedPostForType(
           word: w.word,
           ipa: w.ipa || '',
           pos: w.pos || '',
+          prompt: grammarExercise?.q,
           options,
-          correctAnswer: meaning,
-          explain: `“${w.word}” (${w.pos || 'từ vựng'}) có nghĩa là “${w.vi || meaning}”.`,
+          correctAnswer: grammarExercise?.answer || meaning,
+          explain:
+            grammarExercise?.explain ||
+            `“${w.word}” (${w.pos || 'từ vựng'}) có nghĩa là “${meaning}”.`,
           example: ex?.en,
           exampleVi: ex?.vi || undefined,
         },
@@ -1097,6 +1221,40 @@ export function buildFeedPostForType(
     }
 
     case 'fill_blank': {
+      const grammarExercise =
+        ['grammar', 'gcard'].includes(w.type) ? getGrammarCloze(w) : undefined;
+      if (grammarExercise) {
+        const question = String(grammarExercise.q || '').trim();
+        const answer = String(grammarExercise.answer || '').trim();
+        const marker = /_{2,}|\.{3}|…/;
+        const markerMatch = marker.exec(question);
+        const answerPattern = new RegExp(
+          `\\b${answer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
+          'i',
+        );
+        const answerMatch = markerMatch ? null : answerPattern.exec(question);
+        const splitAt = markerMatch || answerMatch;
+        const before = splitAt
+          ? question.slice(0, splitAt.index)
+          : `${question} `;
+        const after = splitAt
+          ? question.slice(splitAt.index + splitAt[0].length)
+          : '';
+        return {
+          ...buildBasePost(postId, type, w, true),
+          fillBlank: {
+            before,
+            after,
+            expectedWord: answer,
+            acceptedAnswers: [...new Set([answer, ...(grammarExercise.accept || [])])],
+            hintPos: w.pos || 'ngữ pháp',
+            hintFirstLetter: answer.slice(0, 1).toLowerCase(),
+            hintMeaning: feedMeaning(w),
+            sentenceVi: feedMeaning(w),
+            explain: grammarExercise.explain || feedMeaning(w),
+          },
+        };
+      }
       const clozes = getClozeCandidates(w, true);
       if (!clozes.length) return null;
 
@@ -1127,6 +1285,9 @@ export function buildFeedPostForType(
       if (!mistakes.length) return null;
 
       const chosen = mistakes[Math.floor(rng() * mistakes.length)];
+      const grammarExercise = (w.exercises || []).some(
+        exercise => exercise.kind === 'fix' && exercise.q === chosen.wrong,
+      );
       const options = seededShuffle(
         [
           { text: chosen.right, isCorrect: true },
@@ -1141,6 +1302,10 @@ export function buildFeedPostForType(
         ...buildBasePost(postId, type, w, false, ex?.en),
         commonMistakes: {
           targetWord: w.word,
+          prompt:
+            grammarExercise && ['grammar', 'gcard'].includes(w.type)
+              ? 'Chọn câu sửa lỗi ngữ pháp đúng:'
+              : undefined,
           options,
           why: chosen.why,
         },
@@ -1207,39 +1372,37 @@ export function getFilteredFeedWords(
 ): WordItem[] {
   const allLex =
     generationIndex?.allLexical ||
-    wordsInDeck('all').filter(
-      w => isLexical(w) && Boolean(String(w.word || '').trim()),
+    wordsInFeedScope('all').filter(
+      w => isFeedableWord(w) && Boolean(String(w.word || '').trim()),
     );
   const index = generationIndex || createFeedGenerationIndex(allLex);
-  const base =
-    deckId === 'all'
-      ? allLex
-      : wordsInDeck(deckId || 'all').filter(
-          w => isLexical(w) && Boolean(String(w.word || '').trim()),
-        );
+  const base = wordsInFeedScope(deckId || 'all').filter(
+    w => isFeedableWord(w) && Boolean(String(w.word || '').trim()),
+  );
 
   let list = base;
 
   if (filter === 'starred') {
-    list = base.filter(w => w.starred);
+    list = base.filter(w => w.starred === true);
   } else if (filter === 'hard') {
     list = base.filter(
       w =>
+        (w.lapses || 0) > 0 ||
         (w.srs?.lapses || 0) > 0 ||
-        Boolean(w.srs?.leech) ||
-        (w.srs?.d || 0) >= 7,
+        Boolean(w.feedFuzzy),
     );
   } else if (filter === 'due') {
     list = base.filter(w => isDue(w));
   }
 
   // Khi đang chọn 1 bộ từ cụ thể (deckId !== 'all'), cho phép hiển thị cả từ mới lẫn từ đã học
-  if (navMode === 'review' && deckId === 'all') {
+  if (navMode === 'review') {
     list = list.filter(
       w =>
+        (w.srs?.reps || 0) > 0 ||
         (w.srs?.state || 0) > 0 ||
-        isDue(w) ||
-        (w.srs?.lapses || 0) > 0,
+        Boolean(w.srs?.last) ||
+        isDue(w),
     );
   }
 
@@ -1248,7 +1411,7 @@ export function getFilteredFeedWords(
   for (const word of list) {
     const formats = getValidFormatsForWord(
       word,
-      allLex,
+      base,
       navMode,
       filter,
       index,
@@ -1266,8 +1429,8 @@ export function countAvailableSessionPosts(
   navMode: FeedNavMode = 'foryou',
   deckId: string = 'all',
 ): number {
-  const allLex = wordsInDeck('all').filter(
-    w => isLexical(w) && Boolean(String(w.word || '').trim()),
+  const allLex = wordsInFeedScope('all').filter(
+    w => isFeedableWord(w) && Boolean(String(w.word || '').trim()),
   );
   const index = createFeedGenerationIndex(allLex);
   getFilteredFeedWords(filter, navMode, deckId, index);
@@ -1414,8 +1577,11 @@ export function generateFeedBatch(
   navMode: FeedNavMode = 'foryou',
   deckId: string = 'all',
 ): FeedBatchResult {
-  const allLexical = wordsInDeck('all').filter(
-    w => isLexical(w) && Boolean(String(w.word || '').trim()),
+  const allLexical = wordsInFeedScope('all').filter(
+    w => isFeedableWord(w) && Boolean(String(w.word || '').trim()),
+  );
+  const sourceWords = wordsInFeedScope(deckId).filter(
+    w => isFeedableWord(w) && Boolean(String(w.word || '').trim()),
   );
   const generationIndex = createFeedGenerationIndex(allLexical);
   const eligibleWords = getFilteredFeedWords(
@@ -1444,7 +1610,7 @@ export function generateFeedBatch(
       w,
       unused: getValidFormatsForWord(
         w,
-        allLexical,
+        sourceWords,
         navMode,
         filter,
         generationIndex,
@@ -1501,7 +1667,7 @@ export function generateFeedBatch(
     const post = buildFeedPostForType(
       chosenFormat,
       chosen.w,
-      allLexical,
+      sourceWords,
       () => FeedState.nextRand(),
       generationIndex,
     );

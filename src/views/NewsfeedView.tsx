@@ -68,6 +68,8 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       return 'all';
     }
   });
+  const [multiSelectOpen, setMultiSelectOpen] = useState(false);
+  const [pendingMultiSources, setPendingMultiSources] = useState<string[]>([]);
   const [totalWords, setTotalWords] = useState(() => S.words.size);
   const [profileCollectionsRevision, setProfileCollectionsRevision] = useState(0);
   const [posts, setPosts] = useState<FeedPost[]>([]);
@@ -267,6 +269,38 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
     return list;
   }, [wordCountsByDeck, profileCollectionsRevision, selectedDeckId]);
 
+  const multiSourceGroups = useMemo(() => {
+    const grammarDeckIds = new Set(
+      [...S.words.values()]
+        .filter(word => ['grammar', 'gcard'].includes(word.type))
+        .map(word => word.deck),
+    );
+    const folders = (S.profile.folders || []).map(folder => ({
+      id: `folder:${folder.id}`,
+      folderId: folder.id,
+      label: `${folder.icon || '📁'} ${folder.name}`,
+      count: (S.profile.decks || [])
+        .filter(deck => deck.folder === folder.id)
+        .reduce(
+          (count, deck) => count + (wordCountsByDeck.active.get(deck.id) || 0),
+          0,
+        ),
+    }));
+    const decks = (S.profile.decks || []).map(deck => ({
+      id: `deck:${deck.id}`,
+      deckId: deck.id,
+      label: `${deck.icon || '📘'} ${deck.name}`,
+      count: wordCountsByDeck.active.get(deck.id) || 0,
+      grammar: deck.kind === 'grammar' || grammarDeckIds.has(deck.id),
+    }));
+
+    return {
+      folders,
+      vocabularyDecks: decks.filter(deck => !deck.grammar),
+      grammarDecks: decks.filter(deck => deck.grammar),
+    };
+  }, [wordCountsByDeck, profileCollectionsRevision]);
+
   const handleSelectDeck = useCallback(
     (nextDeckId: string, announce = false) => {
       React.startTransition(() => setSelectedDeckId(nextDeckId));
@@ -291,6 +325,44 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
     },
     [availableDecks],
   );
+
+  const openMultiSourcePicker = useCallback(() => {
+    let selectedIds: string[] = [];
+    if (selectedDeckId.startsWith('m:')) {
+      selectedIds = selectedDeckId.slice(2).split(',').filter(Boolean);
+    } else if (selectedDeckId.startsWith('f:')) {
+      setPendingMultiSources([`folder:${selectedDeckId.slice(2)}`]);
+      setMultiSelectOpen(true);
+      return;
+    } else if (selectedDeckId.startsWith('d:')) {
+      selectedIds = [selectedDeckId.slice(2)];
+    } else if ((S.profile.decks || []).some(deck => deck.id === selectedDeckId)) {
+      selectedIds = [selectedDeckId];
+    }
+    setPendingMultiSources(selectedIds.map(id => `deck:${id}`));
+    setMultiSelectOpen(true);
+  }, [selectedDeckId]);
+
+  const applyMultiSources = useCallback(() => {
+    const selectedDecks = new Set<string>();
+    for (const sourceId of pendingMultiSources) {
+      if (sourceId.startsWith('folder:')) {
+        const folderId = sourceId.slice(7);
+        for (const deck of S.profile.decks || []) {
+          if (deck.folder === folderId) selectedDecks.add(deck.id);
+        }
+      } else if (sourceId.startsWith('deck:')) {
+        selectedDecks.add(sourceId.slice(5));
+      }
+    }
+    if (!selectedDecks.size) {
+      toast('Hãy chọn ít nhất một folder hoặc bộ từ.', 'warn');
+      return;
+    }
+    const nextScope = `m:${[...selectedDecks].join(',')}`;
+    handleSelectDeck(nextScope, true);
+    setMultiSelectOpen(false);
+  }, [handleSelectDeck, pendingMultiSources]);
 
   const handleNavChange = useCallback((mode: FeedNavMode) => {
     React.startTransition(() => setNavMode(mode));
@@ -338,16 +410,6 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
         nextNav,
         nextDeckId,
       );
-
-      if (
-        !result.posts.length &&
-        S.words.size > 0 &&
-        (nextFilter !== 'all' || nextNav !== 'foryou')
-      ) {
-        result = generateFeedBatch([], 'all', BATCH_SIZE, 'foryou', nextDeckId);
-        setFilter('all');
-        setNavMode('foryou');
-      }
 
       setPosts(result.posts);
       setExhausted(result.exhausted);
@@ -850,18 +912,6 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
 
   /* 17. Empty State Copy */
   const emptyMessage = useMemo(() => {
-    if (selectedDeckId !== 'all') {
-      return {
-        title: 'Chưa có bài đăng hợp lệ trong bộ từ đang chọn',
-        desc: 'Hãy kiểm tra xem các thẻ trong bộ từ này đã có nghĩa tiếng Việt chưa, hoặc chuyển sang “Tất cả bộ từ”.',
-      };
-    }
-    if (navMode === 'review') {
-      return {
-        title: 'Chưa có từ nào cần ôn tập trong bộ lọc này',
-        desc: 'Tab Ôn tập hiển thị các từ bạn đã bắt đầu học hoặc đến hạn FSRS. Hãy học vài từ mới ở tab Khám phá hoặc Dành cho bạn nhé.',
-      };
-    }
     if (filter === 'due') {
       return {
         title: 'Không có từ nào đến hạn ôn tập hôm nay',
@@ -880,15 +930,39 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
         desc: 'Các từ có số lần quên cao hoặc được đánh dấu 🔁 Nhắc lại sẽ tự động xuất hiện ở mục này.',
       };
     }
-    if (filter === 'quiz' || navMode === 'challenge') {
+    if (filter === 'quiz') {
       return {
-        title: 'Chưa đủ dữ liệu thật để tạo thử thách',
-        desc: 'Cần thêm ít nhất 3 từ cùng từ loại hoặc thẻ có câu ví dụ / lỗi sai hợp lệ để tạo quiz mà không sinh dữ liệu giả.',
+        title: 'Chưa có bài Quiz trong nguồn đang chọn',
+        desc: 'Chỉ Quiz tạo câu hỏi từ các thẻ trong nguồn này; đáp án nhiễu có thể lấy từ toàn bộ sổ từ.',
+      };
+    }
+    if (navMode === 'review') {
+      return {
+        title: 'Chưa có từ nào cần ôn tập trong nguồn đang chọn',
+        desc: 'Ôn tập hiển thị thẻ đã từng học hoặc có lịch sử ôn. Hãy quay lại Dành cho bạn hoặc Khám phá để học thẻ mới.',
+      };
+    }
+    if (navMode === 'challenge') {
+      return {
+        title: 'Chưa có thử thách phù hợp trong nguồn đang chọn',
+        desc: 'Thử thách tạo câu hỏi từ bài tập, ví dụ và lỗi sai của các thẻ trong nguồn này.',
+      };
+    }
+    if (selectedDeckId !== 'all') {
+      return {
+        title: 'Chưa có bài đăng hợp lệ trong nguồn đang chọn',
+        desc: 'Thử chọn một nguồn khác hoặc quay lại toàn bộ sổ từ. Thẻ ngữ pháp và thẻ tự tạo cũng được hiển thị nếu có nội dung.',
+      };
+    }
+    if (navMode === 'discover') {
+      return {
+        title: 'Chưa có thẻ mới để khám phá',
+        desc: 'Khám phá ưu tiên thẻ mới hoặc ít gặp trong nguồn đang chọn. Hãy thử Dành cho bạn nếu muốn trộn nội dung.',
       };
     }
     return {
-      title: 'Không có bài đăng hợp lệ khớp bộ lọc',
-      desc: 'Thử chuyển sang bộ lọc “Tất cả” hoặc tab “Dành cho bạn”.',
+      title: 'Chưa có bài đăng hợp lệ trong nguồn đang chọn',
+      desc: 'Kiểm tra nội dung thẻ hoặc chọn lại nguồn. Thẻ ngữ pháp và thẻ tự tạo cũng được hỗ trợ.',
     };
   }, [filter, navMode, selectedDeckId]);
 
@@ -957,6 +1031,18 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              className="btn small"
+              aria-expanded={multiSelectOpen}
+              onClick={() =>
+                multiSelectOpen
+                  ? setMultiSelectOpen(false)
+                  : openMultiSourcePicker()
+              }
+            >
+              ☑ Chọn nhiều mục
+            </button>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -988,6 +1074,157 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
               🚀 Đẩy tất cả lên Newsfeed
             </button>
           </div>
+          {multiSelectOpen && (
+            <div
+              className="card"
+              style={{
+                flexBasis: '100%',
+                padding: 12,
+                display: 'grid',
+                gap: 10,
+              }}
+            >
+              <div className="small muted">
+                Chọn folder hoặc bộ cố định; Newsfeed sẽ gộp tất cả deck đã chọn.
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <b className="small">📁 Folder</b>
+                  {multiSourceGroups.folders.map(folder => {
+                    const folderDeckIds = (S.profile.decks || [])
+                      .filter(deck => deck.folder === folder.folderId)
+                      .map(deck => `deck:${deck.id}`);
+                    const checked =
+                      pendingMultiSources.includes(folder.id) ||
+                      (folderDeckIds.length > 0 &&
+                        folderDeckIds.every(id =>
+                          pendingMultiSources.includes(id),
+                        ));
+                    return (
+                      <label
+                        key={folder.id}
+                        className="small"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 7,
+                          padding: '4px 0',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={event => {
+                            const isChecked = event.target.checked;
+                            setPendingMultiSources(current => {
+                              const withoutFolder = current.filter(
+                                id =>
+                                  id !== folder.id &&
+                                  (isChecked || !folderDeckIds.includes(id)),
+                              );
+                              return isChecked
+                                ? [...withoutFolder, folder.id]
+                                : withoutFolder;
+                            });
+                          }}
+                        />
+                        <span>{folder.label} ({folder.count})</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {[
+                  {
+                    title: '📚 Bộ từ vựng',
+                    items: multiSourceGroups.vocabularyDecks,
+                  },
+                  {
+                    title: '🧩 Chủ điểm Ngữ pháp',
+                    items: multiSourceGroups.grammarDecks,
+                  },
+                ].map(group => (
+                  <div key={group.title}>
+                    <b className="small">{group.title}</b>
+                    {group.items.map(deck => (
+                      <label
+                        key={deck.id}
+                        className="small"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 7,
+                          padding: '4px 0',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={pendingMultiSources.includes(deck.id)}
+                          onChange={event => {
+                            const isChecked = event.target.checked;
+                            const sourceDeck = S.profile.decks.find(
+                              item => `deck:${item.id}` === deck.id,
+                            );
+                            setPendingMultiSources(current => {
+                              const folderScope = sourceDeck?.folder
+                                ? `folder:${sourceDeck.folder}`
+                                : '';
+                              const expandedSelection =
+                                folderScope && current.includes(folderScope)
+                                  ? [
+                                      ...current.filter(
+                                        id => id !== folderScope,
+                                      ),
+                                      ...(S.profile.decks || [])
+                                        .filter(
+                                          item =>
+                                            item.folder === sourceDeck?.folder,
+                                        )
+                                        .map(item => `deck:${item.id}`),
+                                    ]
+                                  : current;
+                              return isChecked
+                                ? expandedSelection.includes(deck.id)
+                                  ? expandedSelection
+                                  : [...expandedSelection, deck.id]
+                                : expandedSelection.filter(
+                                    id => id !== deck.id,
+                                  );
+                            });
+                          }}
+                        />
+                        <span>{deck.label} ({deck.count})</span>
+                      </label>
+                    ))}
+                    {!group.items.length && (
+                      <div className="small muted">Chưa có mục nào.</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn small primary"
+                  onClick={applyMultiSources}
+                >
+                  Áp dụng lên Newsfeed
+                </button>
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => setMultiSelectOpen(false)}
+                >
+                  Hủy
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 

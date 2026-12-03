@@ -173,6 +173,20 @@ export const FeedExploreFormats: React.FC<ExploreProps> = ({
           </blockquote>
         )}
 
+        {d.grammarCore && (
+          <div className="p-3 bg-gray-50 dark:bg-gray-800/50 rounded-xl text-sm">
+            <span className="font-semibold text-xs text-gray-500 uppercase tracking-wider block mb-1">
+              🧩 Cốt lõi ngữ pháp
+            </span>
+            <div>{d.grammarCore}</div>
+            {d.grammarForms?.map((form, idx) => (
+              <div key={`${form.label}-${idx}`} className="mt-2">
+                <b>{form.label}:</b> {form.formula}
+              </div>
+            ))}
+          </div>
+        )}
+
         {!d.example && d.defEn && <p className="feed-def-en">{d.defEn}</p>}
 
         <button

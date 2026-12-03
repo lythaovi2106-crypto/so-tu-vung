@@ -60,7 +60,9 @@ export const FeedQuizFormats: React.FC<QuizProps> = ({
           </div>
         </div>
 
-        <p className="feed-quiz-prompt">Chọn nghĩa tiếng Việt đúng nhất:</p>
+        <p className="feed-quiz-prompt">
+          {gm.prompt || 'Chọn nghĩa tiếng Việt đúng nhất:'}
+        </p>
 
         <div className="feed-choice-list">
           {gm.options.map((opt, idx) => {
@@ -319,7 +321,19 @@ export const FeedQuizFormats: React.FC<QuizProps> = ({
     return (
       <div className="feed-fmt-mistakes">
         <p className="feed-quiz-prompt">
-          Chọn cách viết <b>đúng</b> cho từ <button type="button" className="feed-inline-word-link" onClick={() => onOpenWord(word.id)}>{cm.targetWord}</button>:
+          {cm.prompt || (
+            <>
+              Chọn cách viết <b>đúng</b> cho từ{' '}
+              <button
+                type="button"
+                className="feed-inline-word-link"
+                onClick={() => onOpenWord(word.id)}
+              >
+                {cm.targetWord}
+              </button>
+              :
+            </>
+          )}
         </p>
 
         <div className="feed-choice-list">
