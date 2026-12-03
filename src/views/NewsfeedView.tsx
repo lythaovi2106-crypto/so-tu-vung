@@ -139,6 +139,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   const trimAnchorRef = useRef<{ postId: string; top: number } | null>(null);
   const emptyCycleRef = useRef(false);
   const mountedRef = useRef(true);
+  const comboStreakRef = useRef(0);
   const activeAudioPostIdRef = useRef(activeAudioPostId);
   const choiceAnswersRef = useRef(choiceAnswers);
   const fillInputsRef = useRef(fillInputs);
@@ -158,11 +159,12 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
     const y = rect ? rect.top + Math.min(90, rect.height * .28) : 120;
     burstConfetti(x, y);
     floatXp(x, y, '+10 XP');
-    setComboStreak(current => {
-      const next = current + 1;
-      if (next >= 3 && next % 3 === 0) floatXp(x, y - 28, `🔥 Combo x${next}!`);
-      return next;
-    });
+    const nextCombo = comboStreakRef.current + 1;
+    comboStreakRef.current = nextCombo;
+    setComboStreak(nextCombo);
+    if (nextCombo >= 3 && nextCombo % 3 === 0) {
+      floatXp(x, y - 28, `🔥 Combo x${nextCombo}!`);
+    }
   }, []);
 
   const shakeFeedCard = useCallback((postId: string) => {
@@ -174,6 +176,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       card.classList.add('anim-shake');
       card.addEventListener('animationend', () => card.classList.remove('anim-shake'), { once: true });
     }
+    comboStreakRef.current = 0;
     setComboStreak(0);
   }, []);
 
@@ -432,6 +435,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       emptyCycleRef.current = false;
 
       FeedState.refreshSession();
+      comboStreakRef.current = 0;
       setComboStreak(0);
       let result = generateFeedBatch(
         [],
