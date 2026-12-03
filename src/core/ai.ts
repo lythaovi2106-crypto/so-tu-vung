@@ -426,6 +426,40 @@ export async function askAI(
   }
 }
 
+export interface AIExplainNodeInput {
+  title: string;
+  context: string;
+  summary: string;
+  examples: string[];
+  pitfalls: string[];
+}
+
+export async function aiExplainNode(input: AIExplainNodeInput): Promise<string> {
+  if (!aiOn()) {
+    throw makeAIError('not_available', aiHint());
+  }
+
+  const prompt = `Bạn là gia sư tiếng Anh giảng bằng tiếng Việt, ngắn gọn, chính xác và thân thiện.
+Giải thích chủ điểm "${cleanString(input.title, 180)}".
+Ngữ cảnh trong sổ tay: ${cleanString(input.context, 1000)}
+Tóm tắt có sẵn: ${cleanString(input.summary, 1800)}
+Ví dụ/cách dùng có sẵn: ${input.examples.map(item => cleanString(item, 500)).filter(Boolean).join('\n') || 'Chưa có ví dụ.'}
+Bẫy/lỗi có sẵn: ${input.pitfalls.map(item => cleanString(item, 400)).filter(Boolean).join('\n') || 'Chưa có lỗi ghi chú.'}
+
+Trả lời bằng tiếng Việt, tối đa 130 từ, theo đúng ba mục:
+1. Hiểu bản chất trong một câu bằng ví dụ đời thường dễ nhớ.
+2. Cách dùng và một ví dụ thực tế bằng tiếng Anh kèm bản dịch tiếng Việt.
+3. Mẹo phân biệt hoặc bẫy thường gặp; nếu không có bẫy cụ thể thì nói rõ điều cần chú ý.
+Không bịa quy tắc, dữ kiện, ví dụ hoặc nghĩa không có căn cứ.`;
+
+  const response = await askAI(prompt, { tier: 'fast' });
+  const explanation = response.text.trim();
+  if (!explanation) {
+    throw makeAIError('empty_response', 'AI chưa trả về phần giảng giải.');
+  }
+  return explanation;
+}
+
 /* =========================================================
    5. VOCABULARY / PHRASE / GRAMMAR GENERATION
 ========================================================= */

@@ -17,8 +17,8 @@ interface FeedActionBarProps {
   onToggleRate: (postId: string) => void;
   onToggleAudioTarget: (postId: string) => void;
   onToggleStar: (word: WordItem) => void;
-  onRemember: (post: FeedPost, word: WordItem) => void;
-  onFuzzy: (post: FeedPost, word: WordItem) => void;
+  onRemember: (post: FeedPost, word: WordItem, anchor?: HTMLElement) => void;
+  onFuzzy: (post: FeedPost, word: WordItem, anchor?: HTMLElement) => void;
 }
 
 export const FeedActionBar: React.FC<FeedActionBarProps> = ({
@@ -104,7 +104,7 @@ export const FeedActionBar: React.FC<FeedActionBarProps> = ({
           type="button"
           className={`feed-act-btn ${ratingStatus === 'remembered' ? 'is-ok' : ''}`}
           disabled={rated || isRatingBusy}
-          onClick={() => onRemember(post, word)}
+          onClick={event => onRemember(post, word, event.currentTarget)}
           title="Đánh dấu đã nhớ (FSRS Good)"
         >
           <span className="feed-act-ic" aria-hidden="true">
@@ -120,7 +120,7 @@ export const FeedActionBar: React.FC<FeedActionBarProps> = ({
           type="button"
           className={`feed-act-btn ${ratingStatus === 'fuzzy' ? 'is-warn' : ''}`}
           disabled={rated || isRatingBusy}
-          onClick={() => onFuzzy(post, word)}
+          onClick={event => onFuzzy(post, word, event.currentTarget)}
           title="Đưa vào hàng đợi nhắc lại sớm (FSRS Again)"
         >
           <span className="feed-act-ic" aria-hidden="true">

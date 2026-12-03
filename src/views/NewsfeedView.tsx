@@ -39,6 +39,27 @@ import type {
 
 const BATCH_SIZE = 6;
 const FEED_DECK_KEY = 'stv_feed_active_deck';
+const FEED_SESSION_MILESTONES = [15, 30, 50, 75, 100];
+
+function nextFeedSessionGoal(completed: number): number {
+  const milestone = FEED_SESSION_MILESTONES.find(goal => completed < goal);
+  return milestone ?? 100 + (Math.floor((completed - 100) / 25) + 1) * 25;
+}
+
+function isFeedSessionMilestone(completed: number): boolean {
+  return (
+    FEED_SESSION_MILESTONES.includes(completed) ||
+    (completed > 100 && (completed - 100) % 25 === 0)
+  );
+}
+
+interface FloatingFeedback {
+  id: number;
+  x: number;
+  y: number;
+  label: string;
+  kind: 'xp' | 'heart';
+}
 
 function retainPostState<T>(
   state: Record<string, T>,
@@ -77,6 +98,10 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   const [sessionReviewed, setSessionReviewed] = useState(
     () => FeedState.sessionReviewed,
   );
+  const [sessionCompleted, setSessionCompleted] = useState(0);
+  const [comboStreak, setComboStreak] = useState(0);
+  const [milestoneCelebration, setMilestoneCelebration] = useState(false);
+  const [floatingFeedback, setFloatingFeedback] = useState<FloatingFeedback[]>([]);
   const [popover, setPopover] = useState<PopoverAnchor | null>(null);
   const [repeatActive, setRepeatActive] = useState(
     () => RepeatController.getState().active,
@@ -142,6 +167,10 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   const fillInputsRef = useRef(fillInputs);
   const fillSubmittedRef = useRef(fillSubmitted);
   const mistakeAnswersRef = useRef(mistakeAnswers);
+  const completedPostIdsRef = useRef(new Set<string>());
+  const feedbackTimersRef = useRef(new Map<number, number>());
+  const feedbackSequenceRef = useRef(0);
+  const milestoneTimerRef = useRef<number | null>(null);
   activeAudioPostIdRef.current = activeAudioPostId;
   choiceAnswersRef.current = choiceAnswers;
   fillInputsRef.current = fillInputs;
@@ -403,6 +432,14 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       emptyCycleRef.current = false;
 
       FeedState.refreshSession();
+      completedPostIdsRef.current.clear();
+      setSessionCompleted(0);
+      setComboStreak(0);
+      setMilestoneCelebration(false);
+      if (milestoneTimerRef.current !== null) {
+        window.clearTimeout(milestoneTimerRef.current);
+        milestoneTimerRef.current = null;
+      }
       let result = generateFeedBatch(
         [],
         nextFilter,
@@ -440,6 +477,12 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
     return () => {
       mountedRef.current = false;
       RepeatController.stop();
+      feedbackTimersRef.current.forEach(timer => window.clearTimeout(timer));
+      feedbackTimersRef.current.clear();
+      if (milestoneTimerRef.current !== null) {
+        window.clearTimeout(milestoneTimerRef.current);
+        milestoneTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -673,28 +716,88 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
     );
   }, []);
 
-  const handleRemember = useCallback((post: FeedPost, word: WordItem) => {
-    if (FeedState.isPostRated(post.postId)) return;
-    setRatingBusy(previous => ({ ...previous, [post.postId]: true }));
-
-    try {
-      const updated = FeedState.markRemembered(word.id, post.postId);
-      if (!updated) return;
-
-      Sfx.play('ok');
-      setRatingStatus(previous => ({
+  const showFloatingFeedback = useCallback(
+    (anchor: HTMLElement | undefined, label: string, kind: FloatingFeedback['kind']) => {
+      const rect = anchor?.getBoundingClientRect();
+      const id = ++feedbackSequenceRef.current;
+      setFloatingFeedback(previous => [
         ...previous,
-        [post.postId]: 'remembered',
-      }));
-      setFeedbackBanner(previous => ({
-        ...previous,
-        [post.postId]: `👍 Đã ghi nhận nhớ “${word.word}” — cập nhật lịch FSRS (Good).`,
-      }));
-      toast(`Đã nhớ “${word.word}” — giãn lịch ôn FSRS.`, 'ok');
-    } finally {
-      setRatingBusy(previous => ({ ...previous, [post.postId]: false }));
+        {
+          id,
+          x: rect ? rect.left + rect.width / 2 : window.innerWidth / 2,
+          y: rect ? rect.top + rect.height / 2 : window.innerHeight / 2,
+          label,
+          kind,
+        },
+      ]);
+      const timer = window.setTimeout(() => {
+        setFloatingFeedback(previous => previous.filter(item => item.id !== id));
+        feedbackTimersRef.current.delete(id);
+      }, 700);
+      feedbackTimersRef.current.set(id, timer);
+    },
+    [],
+  );
+
+  const markPostCompleted = useCallback((postId: string) => {
+    if (completedPostIdsRef.current.has(postId)) return;
+    completedPostIdsRef.current.add(postId);
+    const completed = completedPostIdsRef.current.size;
+    setSessionCompleted(completed);
+
+    if (isFeedSessionMilestone(completed)) {
+      setMilestoneCelebration(true);
+      if (milestoneTimerRef.current !== null) {
+        window.clearTimeout(milestoneTimerRef.current);
+      }
+      milestoneTimerRef.current = window.setTimeout(
+        () => setMilestoneCelebration(false),
+        1100,
+      );
     }
   }, []);
+
+  const handleQuizResult = useCallback(
+    (postId: string, isCorrect: boolean, anchor?: HTMLElement) => {
+      markPostCompleted(postId);
+      if (isCorrect) {
+        setComboStreak(previous => previous + 1);
+        showFloatingFeedback(anchor, '+10 XP ✨', 'xp');
+      } else {
+        setComboStreak(0);
+      }
+    },
+    [markPostCompleted, showFloatingFeedback],
+  );
+
+  const handleRemember = useCallback(
+    (post: FeedPost, word: WordItem, anchor?: HTMLElement) => {
+      if (FeedState.isPostRated(post.postId)) return;
+      setRatingBusy(previous => ({ ...previous, [post.postId]: true }));
+
+      try {
+        const updated = FeedState.markRemembered(word.id, post.postId);
+        if (!updated) return;
+
+        markPostCompleted(post.postId);
+        setComboStreak(previous => previous + 1);
+        showFloatingFeedback(anchor, '❤️ +10 XP', 'heart');
+        Sfx.play('ok');
+        setRatingStatus(previous => ({
+          ...previous,
+          [post.postId]: 'remembered',
+        }));
+        setFeedbackBanner(previous => ({
+          ...previous,
+          [post.postId]: `👍 Đã ghi nhận nhớ “${word.word}” — cập nhật lịch FSRS (Good).`,
+        }));
+        toast(`Đã nhớ “${word.word}” — giãn lịch ôn FSRS.`, 'ok');
+      } finally {
+        setRatingBusy(previous => ({ ...previous, [post.postId]: false }));
+      }
+    },
+    [markPostCompleted, showFloatingFeedback],
+  );
 
   const handleFuzzy = useCallback((post: FeedPost, word: WordItem) => {
     if (FeedState.isPostRated(post.postId)) return;
@@ -704,6 +807,8 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       const updated = FeedState.markFuzzy(word.id, post.type, post.postId);
       if (!updated) return;
 
+      markPostCompleted(post.postId);
+      setComboStreak(0);
       setRatingStatus(previous => ({ ...previous, [post.postId]: 'fuzzy' }));
       setFeedbackBanner(previous => ({
         ...previous,
@@ -713,21 +818,22 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
     } finally {
       setRatingBusy(previous => ({ ...previous, [post.postId]: false }));
     }
-  }, []);
+  }, [markPostCompleted]);
 
   /* 13. Quiz & Exercise Handlers */
   const handleSelectChoice = useCallback(
-    (postId: string, option: FeedChoiceOption) => {
+    (postId: string, option: FeedChoiceOption, anchor?: HTMLElement) => {
       if (choiceAnswersRef.current[postId]) return;
       Sfx.play(option.isCorrect ? 'ok' : 'bad');
       FeedState.incrementSessionReviewed();
+      handleQuizResult(postId, option.isCorrect, anchor);
       choiceAnswersRef.current = {
         ...choiceAnswersRef.current,
         [postId]: option.label,
       };
       setChoiceAnswers(choiceAnswersRef.current);
     },
-    [],
+    [handleQuizResult],
   );
 
   const handleFillInputChange = useCallback((postId: string, value: string) => {
@@ -736,34 +842,36 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   }, []);
 
   const handleFillSubmit = useCallback(
-    (post: FeedPost) => {
+    (post: FeedPost, anchor?: HTMLElement) => {
       const value = (fillInputsRef.current[post.postId] || '').trim();
       if (!value || fillSubmittedRef.current[post.postId]) return;
 
       const isCorrect = checkFillBlankAnswer(post, value);
       Sfx.play(isCorrect ? 'ok' : 'bad');
       FeedState.incrementSessionReviewed();
+      handleQuizResult(post.postId, isCorrect, anchor);
       fillSubmittedRef.current = {
         ...fillSubmittedRef.current,
         [post.postId]: { value, isCorrect },
       };
       setFillSubmitted(fillSubmittedRef.current);
     },
-    [],
+    [handleQuizResult],
   );
 
   const handleSelectMistake = useCallback(
-    (postId: string, index: number, isCorrect: boolean) => {
+    (postId: string, index: number, isCorrect: boolean, anchor?: HTMLElement) => {
       if (typeof mistakeAnswersRef.current[postId] === 'number') return;
       Sfx.play(isCorrect ? 'ok' : 'bad');
       FeedState.incrementSessionReviewed();
+      handleQuizResult(postId, isCorrect, anchor);
       mistakeAnswersRef.current = {
         ...mistakeAnswersRef.current,
         [postId]: index,
       };
       setMistakeAnswers(mistakeAnswersRef.current);
     },
-    [],
+    [handleQuizResult],
   );
 
   /* 14. AI Context Generation & Persistence */
@@ -975,12 +1083,54 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
         availableCount={availableCount}
         visibleCount={posts.length}
         sessionReviewed={sessionReviewed}
+        comboStreak={comboStreak}
         repeatActive={repeatActive}
         onNavChange={handleNavChange}
         onFilterChange={handleFilterChange}
         onRefresh={handleRefresh}
         onStopAudio={handleStopAudio}
       />
+
+      <section
+        className={`feed-session-progress${milestoneCelebration ? ' is-celebrating' : ''}`}
+        aria-label={`Mục tiêu phiên: ${sessionCompleted}/${nextFeedSessionGoal(sessionCompleted)} bài`}
+        aria-live="polite"
+      >
+        <div className="feed-session-copy">
+          <span>🎯 Mục tiêu phiên</span>
+          <b>
+            {sessionCompleted}/{nextFeedSessionGoal(sessionCompleted)} bài
+          </b>
+        </div>
+        <div
+          className="feed-session-track"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={nextFeedSessionGoal(sessionCompleted)}
+          aria-valuenow={sessionCompleted}
+        >
+          <span
+            className="feed-session-fill"
+            style={{
+              transform: `scaleX(${Math.min(
+                1,
+                sessionCompleted / nextFeedSessionGoal(sessionCompleted),
+              )})`,
+            }}
+          />
+        </div>
+        {milestoneCelebration && (
+          <span className="feed-session-cheer">
+            🎉 Mốc {sessionCompleted} bài hoàn thành!
+            <span className="feed-session-confetti" aria-hidden="true">
+              <i>✦</i>
+              <i>✧</i>
+              <i>✦</i>
+              <i>✧</i>
+            </span>
+          </span>
+        )}
+      </section>
 
       {/* Thanh chọn Bộ từ / Thư mục đẩy thẳng lên Newsfeed */}
       {totalWords > 0 && (
@@ -1341,6 +1491,16 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       )}
 
       <AudioRepeatPopover anchor={popover} onClose={closePopover} />
+      {floatingFeedback.map(item => (
+        <span
+          key={item.id}
+          className={`feed-floating-feedback ${item.kind}`}
+          style={{ left: item.x, top: item.y }}
+          aria-hidden="true"
+        >
+          {item.label}
+        </span>
+      ))}
     </div>
   );
 };

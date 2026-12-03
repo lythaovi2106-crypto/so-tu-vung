@@ -1,5 +1,6 @@
 import {
   aiAsk,
+  aiExplainNode,
   aiGenerate,
   aiGrammarTopic,
   aiGroupDeck,
@@ -28,7 +29,7 @@ import {
   isLexical,
   typeOf,
 } from '../core/sampleData';
-import { Speech } from '../core/speech';
+import { RepeatController, Speech } from '../core/speech';
 import {
   DK,
   GR,
@@ -1422,11 +1423,17 @@ interface MMState {
   v: { x: number; y: number; k: number };
   dirty: boolean;
   hideDepth: number;
+  viewMode: 'branch' | 'notebook';
+  teachingNodeId: string | null;
+  teachingBusyKey: string | null;
+  teachingError: string;
 }
 
 let MM: MMState | null = null;
 let mmViewFrame = 0;
 let _mmctx: CanvasRenderingContext2D | null = null;
+const mmExplanationCache = new Map<string, string>();
+const mmExplanationPending = new Map<string, Promise<string>>();
 
 function mmTextW(t: string, font: string): number {
   _mmctx = _mmctx || document.createElement('canvas').getContext('2d');
@@ -1454,10 +1461,30 @@ function mmWrap(text: string, maxW: number, font: string): string[] {
   return lines;
 }
 
-function mmIds(n: MindMapNode): MindMapNode {
-  if (!n.id) n.id = rid('n');
-  (n.c || []).forEach(mmIds);
+function mmStableId(seed: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < seed.length; index++) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return 'mm_' + (hash >>> 0).toString(36);
+}
+
+function mmIds(n: MindMapNode, path = 'root'): MindMapNode {
+  if (!n.id) n.id = mmStableId(`${path}:${n.t}`);
+  (n.c || []).forEach((child, index) =>
+    mmIds(child, `${path}.${index}:${child.t}`),
+  );
   return n;
+}
+
+function mmCompactTree(tree: MindMapNode): MindMapNode {
+  const collapseBelowCore = (node: MindMapNode, depth: number) => {
+    node.collapsed = depth > 0 && Boolean(node.c?.length);
+    (node.c || []).forEach(child => collapseBelowCore(child, depth + 1));
+  };
+  collapseBelowCore(tree, 0);
+  return tree;
 }
 
 function mmFind(n: MindMapNode, id: string, parent: MindMapNode | null = null): { node: MindMapNode; parent: MindMapNode | null } | null {
@@ -1510,6 +1537,8 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
   el.innerHTML = `<div class="mm-bar">
       <div class="mm-title"><b>${esc(opts.title || tree.t)}</b><span class="small muted">${esc(opts.sub || '')}</span></div>
       <div class="mm-tools">
+        <button class="btn sm active" data-m="view-branch" aria-pressed="true">🗺 Sơ đồ nhánh gọn</button>
+        <button class="btn sm" data-m="view-notebook" aria-pressed="false">📓 Dạng sổ tay liệt kê</button>
         <button class="btn sm" data-m="recall" title="Che các nhánh con, tự nhớ lại rồi bấm để kiểm tra">🙈 Che & nhớ lại</button>
         <button class="btn sm" data-m="expand">Mở hết</button><button class="btn sm" data-m="collapse">Thu gọn</button>
         ${opts.editable ? '<button class="btn sm" data-m="edit">✎ Sửa</button>' : ''}
@@ -1519,10 +1548,13 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
       </div></div>
     <div class="mm-edit" hidden></div>
     <div class="mm-hint small"></div>
-    <svg class="mm-svg" xmlns="http://www.w3.org/2000/svg"><g class="mm-world"></g></svg>`;
+    <svg class="mm-svg" xmlns="http://www.w3.org/2000/svg"><g class="mm-world"></g></svg>
+    <main class="mm-notebook" hidden></main>
+    <aside class="mm-teach-drawer" hidden aria-live="polite"></aside>`;
   document.body.appendChild(el);
+  const sourceKey = String(opts.deckId || opts.cacheKey || opts.title || tree.t);
   MM = {
-    tree: mmIds(clone(tree)),
+    tree: mmCompactTree(mmIds(clone(tree), sourceKey)),
     opts,
     el,
     svg: el.querySelector('svg')!,
@@ -1534,8 +1566,14 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
     v: { x: 0, y: 0, k: 1 },
     dirty: false,
     hideDepth: 1,
+    viewMode: 'branch',
+    teachingNodeId: null,
+    teachingBusyKey: null,
+    teachingError: '',
   };
   el.querySelector('.mm-tools')?.addEventListener('click', mmTool);
+  el.querySelector('.mm-notebook')?.addEventListener('click', mmNotebookClick);
+  el.querySelector('.mm-teach-drawer')?.addEventListener('click', mmTeachTool);
   mmBindPan();
   mmRender();
   mmFit();
@@ -1613,8 +1651,234 @@ function mmLayout(): void {
   });
 }
 
+function mmNodePath(root: MindMapNode, id: string, path: MindMapNode[] = []): MindMapNode[] | null {
+  const nextPath = [...path, root];
+  if (root.id === id) return nextPath;
+  for (const child of root.c || []) {
+    const found = mmNodePath(child, id, nextPath);
+    if (found) return found;
+  }
+  return null;
+}
+
+function mmTeachingKey(node: MindMapNode): string {
+  if (!MM) return node.id || node.t;
+  const source = String(MM.opts.deckId || MM.opts.cacheKey || MM.opts.title || MM.tree.t);
+  return `${source}:${node.ref || node.id || node.t}`;
+}
+
+function mmTeachingContent(node: MindMapNode): {
+  title: string;
+  context: string;
+  summary: string;
+  examples: string[];
+  pitfalls: string[];
+  word: WordItem | undefined;
+} {
+  if (!MM) {
+    return { title: node.t, context: '', summary: node.t, examples: [], pitfalls: [], word: undefined };
+  }
+
+  const path = mmNodePath(MM.tree, node.id || '') || [MM.tree, node];
+  const word = node.ref ? S.words.get(node.ref) : undefined;
+  const examples = word
+    ? [
+        ...(word.uses || []).map(use =>
+          [use.when, use.example, use.example_vi].filter(Boolean).join(' — '),
+        ),
+        ...(word.grammar || []).map(use =>
+          [use.pattern, use.example, use.vi].filter(Boolean).join(' — '),
+        ),
+        ...(word.examples || []).map(example =>
+          [example.en, example.vi].filter(Boolean).join(' — '),
+        ),
+        word.example
+          ? [word.example, word.example_vi].filter(Boolean).join(' — ')
+          : '',
+      ].filter(Boolean)
+    : (node.c || []).slice(0, 8).map(child => child.t);
+  const pitfalls = word
+    ? [
+        ...(word.mistakes || []).map(mistake =>
+          `${mistake.wrong} → ${mistake.right}${mistake.why ? ` (${mistake.why})` : ''}`,
+        ),
+        ...(word.contrast || []).map(item => `So với ${item.vs}: ${item.diff}`),
+        word.memory?.sound ? `Liên tưởng âm thanh: ${word.memory.sound}` : '',
+        word.memory?.story ? `Mẹo nhớ: ${word.memory.story}` : '',
+        word.memory?.roots ? `Gốc từ: ${word.memory.roots}` : '',
+        word.memory?.confuse || '',
+      ].filter(Boolean)
+    : path.slice(0, -1).map(parent => `Chủ điểm: ${parent.t}`);
+  const summary = word
+    ? word.core || word.vi || word.meaning || word.note || word.explain || node.t
+    : [node.t, ...(node.c || []).slice(0, 5).map(child => child.t)].join(' · ');
+
+  return {
+    title: word ? `${word.word}${word.vi ? ` — ${word.vi}` : ''}` : node.t,
+    context: path.map(item => item.t).join(' → '),
+    summary,
+    examples: [...new Set(examples)].slice(0, 8),
+    pitfalls: [...new Set(pitfalls)].slice(0, 8),
+    word,
+  };
+}
+
+function mmNotebookMarkup(root: MindMapNode): string {
+  const branches = root.c || [];
+  const cards = branches.length
+    ? branches.slice(0, 24).map(branch => {
+        const details = (branch.c || []).slice(0, 8);
+        const remaining = (branch.c || []).length - details.length;
+        return `<article class="mm-note-card">
+          <button type="button" class="mm-note-node main" data-note-id="${esc(branch.id || '')}">${esc(branch.t)}</button>
+          ${details.length ? `<div class="mm-note-items">${details
+            .map(child => `<button type="button" class="mm-note-node" data-note-id="${esc(child.id || '')}">${esc(child.t)}</button>`)
+            .join('')}</div>` : ''}
+          ${remaining > 0 ? `<span class="mm-note-more">+${remaining} ý khác trong nhánh</span>` : ''}
+        </article>`;
+      }).join('')
+    : `<article class="mm-note-card"><button type="button" class="mm-note-node main" data-note-id="${esc(root.id || '')}">${esc(root.t)}</button></article>`;
+  const more = branches.length > 24
+    ? `<p class="small muted">Còn ${branches.length - 24} nhánh khác. Dùng sơ đồ nhánh gọn để mở khi cần.</p>`
+    : '';
+  return `<div class="mm-notebook-page">
+    <header class="mm-notebook-heading"><span>📓 SỔ TAY AI GIẢNG BÀI</span><h2>${esc(root.t)}</h2><p>Chọn một ý để xem giải thích, ví dụ và mẹo nhớ.</p></header>
+    <div class="mm-note-grid">${cards}</div>${more}
+  </div>`;
+}
+
+function mmNotebookClick(event: Event): void {
+  if (!MM) return;
+  const button = (event.target as Element).closest<HTMLElement>('[data-note-id]');
+  if (button?.dataset.noteId) mmNodeClick(button.dataset.noteId);
+}
+
+function mmRenderTeaching(): void {
+  if (!MM) return;
+  const panel = MM.el.querySelector<HTMLElement>('.mm-teach-drawer');
+  if (!panel) return;
+  if (!MM.teachingNodeId) {
+    panel.hidden = true;
+    panel.innerHTML = '';
+    return;
+  }
+
+  const found = mmFind(MM.tree, MM.teachingNodeId);
+  if (!found) {
+    panel.hidden = true;
+    panel.innerHTML = '';
+    return;
+  }
+
+  const node = found.node;
+  const content = mmTeachingContent(node);
+  const key = mmTeachingKey(node);
+  const cached = mmExplanationCache.get(key);
+  const available = aiOn();
+  panel.hidden = false;
+  panel.innerHTML = `<div class="mm-teach-head">
+      <div><span class="small muted">GIA SƯ SỔ TAY</span><h2>${esc(content.title)}</h2></div>
+      <button type="button" class="icon-btn" data-teach="close" aria-label="Đóng phần giảng">✕</button>
+    </div>
+    <div class="mm-teach-content">
+      ${cached ? `<section class="mm-teach-ai"><b>✨ AI giảng dễ hiểu</b><div class="mm-teach-ai-output">${esc(cached)}</div></section>` : ''}
+      <section class="mm-teach-block"><b>1. Hiểu bản chất trong một câu</b><p>${esc(content.summary)}</p></section>
+      <section class="mm-teach-block"><b>2. Cách dùng & ví dụ thực tế</b>${content.examples.length
+        ? `<ul>${content.examples.map(example => `<li>${esc(example)}</li>`).join('')}</ul>`
+        : `<p>${esc((node.c || []).map(child => child.t).slice(0, 5).join(' · ') || content.context)}</p>`}</section>
+      <section class="mm-teach-block"><b>3. Mẹo phân biệt / bẫy hay gặp</b>${content.pitfalls.length
+        ? `<ul>${content.pitfalls.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
+        : `<p>${esc(content.context ? `Hãy đối chiếu ý này với chủ điểm “${pathParentLabel(MM.tree, node.id || '')}” và ví dụ trước khi áp dụng.` : 'Đọc kỹ ngữ cảnh và đối chiếu với ví dụ trên thẻ.')}</p>`}</section>
+      ${MM.teachingBusyKey === key ? '<p class="mm-teach-status" role="status"><span class="spin"></span> AI đang soạn lời giảng…</p>' : ''}
+      ${MM.teachingError ? `<p class="mm-teach-error" role="alert">${esc(MM.teachingError)}</p>` : ''}
+      ${!available ? '<p class="mm-teach-status">Đang dùng ghi chú sẵn có trên thẻ. Bật AI trong Cài đặt để tạo lời giảng riêng.</p>' : ''}
+    </div>
+    <div class="mm-teach-actions">
+      <button type="button" class="btn sm" data-teach="listen">🔊 Nghe</button>
+      <button type="button" class="btn sm primary" data-teach="ai" ${available && MM.teachingBusyKey !== key ? '' : 'disabled'}>✨ AI giảng dễ hiểu</button>
+      ${content.word ? '<button type="button" class="btn sm" data-teach="open">Mở thẻ ↗</button>' : ''}
+    </div>`;
+}
+
+function pathParentLabel(root: MindMapNode, id: string): string {
+  const path = mmNodePath(root, id);
+  return path && path.length > 1 ? path[path.length - 2].t : root.t;
+}
+
+async function mmTeachTool(event: Event): Promise<void> {
+  if (!MM) return;
+  const button = (event.target as Element).closest<HTMLButtonElement>('[data-teach]');
+  const action = button?.dataset.teach;
+  const node = MM.teachingNodeId ? mmFind(MM.tree, MM.teachingNodeId)?.node : undefined;
+  if (!action || !node) return;
+
+  if (action === 'close') {
+    MM.teachingNodeId = null;
+    mmRenderTeaching();
+    return;
+  }
+  const content = mmTeachingContent(node);
+  if (action === 'listen') {
+    void RepeatController.speakOnce(content.word?.word || node.t, 1, content.word?.id);
+    return;
+  }
+  if (action === 'open' && content.word) {
+    const wordId = content.word.id;
+    closeMindMap();
+    openWord(wordId);
+    return;
+  }
+  if (action !== 'ai' || !aiOn()) return;
+
+  const key = mmTeachingKey(node);
+  const cached = mmExplanationCache.get(key);
+  if (cached) {
+    mmRenderTeaching();
+    return;
+  }
+
+  MM.teachingBusyKey = key;
+  MM.teachingError = '';
+  mmRenderTeaching();
+  let request = mmExplanationPending.get(key);
+  if (!request) {
+    request = aiExplainNode({
+      title: content.title,
+      context: content.context,
+      summary: content.summary,
+      examples: content.examples,
+      pitfalls: content.pitfalls,
+    });
+    mmExplanationPending.set(key, request);
+  }
+
+  try {
+    const explanation = await request;
+    mmExplanationCache.set(key, explanation);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Không thể tạo lời giảng lúc này.';
+    if (MM?.teachingNodeId === node.id) MM.teachingError = message;
+  } finally {
+    if (mmExplanationPending.get(key) === request) mmExplanationPending.delete(key);
+    if (MM) {
+      if (MM.teachingBusyKey === key) MM.teachingBusyKey = null;
+      if (MM.teachingNodeId === node.id) mmRenderTeaching();
+    }
+  }
+}
+
 function mmRender(): void {
   if (!MM) return;
+  const notebook = MM.el.querySelector<HTMLElement>('.mm-notebook')!;
+  MM.svg.toggleAttribute('hidden', MM.viewMode !== 'branch');
+  notebook.hidden = MM.viewMode !== 'notebook';
+  if (MM.viewMode === 'notebook') {
+    notebook.innerHTML = mmNotebookMarkup(MM.tree);
+    MM.el.querySelector<HTMLElement>('.mm-hint')!.textContent =
+      'Dạng sổ tay: chọn một ý để mở ngăn giảng bài bên cạnh.';
+    mmRenderTeaching();
+    return;
+  }
   mmLayout();
   const links: string[] = [];
   const nodes: string[] = [];
@@ -1662,6 +1926,7 @@ function mmRender(): void {
       ? 'Chế độ sửa: bấm một ô để chọn, rồi dùng thanh công cụ phía trên.'
       : 'Kéo để di chuyển, cuộn hoặc chụm hai ngón để phóng to. Ô có chấm màu là thẻ, bấm để mở. Bấm vòng tròn để thu gọn nhánh.';
   }
+  mmRenderTeaching();
 }
 
 function mmApplyView(): void {
@@ -1806,11 +2071,9 @@ function mmNodeClick(id: string): void {
     }
     return;
   }
-  if (n.ref && S.words.get(n.ref)) openWord(n.ref);
-  else if (n.c && n.c.length && (n._d || 0) > 0) {
-    n.collapsed = !n.collapsed;
-    mmRender();
-  }
+  MM.teachingNodeId = id;
+  MM.teachingError = '';
+  mmRenderTeaching();
 }
 
 function mmTool(e: Event): void {
@@ -1819,6 +2082,17 @@ function mmTool(e: Event): void {
   if (!b) return;
   const m = b.dataset.m;
   if (m === 'close') return closeMindMap();
+  if (m === 'view-branch' || m === 'view-notebook') {
+    MM.viewMode = m === 'view-branch' ? 'branch' : 'notebook';
+    MM.el.querySelectorAll<HTMLButtonElement>('[data-m^="view-"]').forEach(button => {
+      const active = button.dataset.m === m;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    mmRender();
+    if (MM.viewMode === 'branch') mmFit();
+    return;
+  }
   if (m === 'zin') return mmZoom(1.2);
   if (m === 'zout') return mmZoom(1 / 1.2);
   if (m === 'fit') return mmFit();

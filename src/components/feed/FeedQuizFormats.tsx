@@ -11,10 +11,10 @@ interface QuizProps {
   mistakePickedIdx?: number;
   listeningRate: 0.8 | 1.0;
   isSpeakingChallenge: boolean;
-  onSelectChoice: (postId: string, opt: FeedChoiceOption) => void;
+  onSelectChoice: (postId: string, opt: FeedChoiceOption, anchor?: HTMLElement) => void;
   onFillInputChange: (postId: string, val: string) => void;
-  onFillSubmit: (post: FeedPost) => void;
-  onSelectMistake: (postId: string, idx: number, isCorrect: boolean) => void;
+  onFillSubmit: (post: FeedPost, anchor?: HTMLElement) => void;
+  onSelectMistake: (postId: string, idx: number, isCorrect: boolean, anchor?: HTMLElement) => void;
   onPlayListening: (post: FeedPost, rate: 0.8 | 1.0) => void;
   onToggleListeningRate: (postId: string) => void;
   onOpenWord: (wordId: string) => void;
@@ -78,7 +78,7 @@ export const FeedQuizFormats: React.FC<QuizProps> = ({
                 type="button"
                 className={cls}
                 disabled={Boolean(pickedOption)}
-                onClick={() => onSelectChoice(post.postId, opt)}
+                onClick={event => onSelectChoice(post.postId, opt, event.currentTarget)}
               >
                 <span className="feed-choice-key">{OPTION_LETTERS[idx]}</span>
                 <span className="feed-choice-label">{opt.label}</span>
@@ -137,7 +137,7 @@ export const FeedQuizFormats: React.FC<QuizProps> = ({
                 type="button"
                 className={cls}
                 disabled={Boolean(pickedOption)}
-                onClick={() => onSelectChoice(post.postId, opt)}
+                onClick={event => onSelectChoice(post.postId, opt, event.currentTarget)}
               >
                 <span className="feed-choice-key">{OPTION_LETTERS[idx]}</span>
                 <span className="feed-choice-label en">{opt.label}</span>
@@ -202,7 +202,7 @@ export const FeedQuizFormats: React.FC<QuizProps> = ({
                 type="button"
                 className={cls}
                 disabled={Boolean(pickedOption)}
-                onClick={() => onSelectChoice(post.postId, opt)}
+                onClick={event => onSelectChoice(post.postId, opt, event.currentTarget)}
               >
                 <span className="feed-choice-key">{OPTION_LETTERS[idx]}</span>
                 <span className="feed-choice-label en">{opt.label}</span>
@@ -280,7 +280,11 @@ export const FeedQuizFormats: React.FC<QuizProps> = ({
             onSubmit={e => {
               e.preventDefault();
               if (!fillInputValue.trim()) return;
-              onFillSubmit(post);
+              onFillSubmit(
+                post,
+                e.currentTarget.querySelector<HTMLButtonElement>('button[type="submit"]') ||
+                  undefined,
+              );
             }}
           >
             <input
@@ -350,7 +354,9 @@ export const FeedQuizFormats: React.FC<QuizProps> = ({
                 type="button"
                 className={cls}
                 disabled={answered}
-                onClick={() => onSelectMistake(post.postId, idx, opt.isCorrect)}
+                onClick={event =>
+                  onSelectMistake(post.postId, idx, opt.isCorrect, event.currentTarget)
+                }
               >
                 <span className="feed-choice-key">{OPTION_LETTERS[idx]}</span>
                 <span className="feed-choice-label en">{opt.text}</span>
