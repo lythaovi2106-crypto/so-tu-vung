@@ -22,6 +22,7 @@ interface FeedHeaderProps {
   availableCount: number;
   visibleCount: number;
   sessionReviewed: number;
+  comboStreak: number;
   repeatActive: boolean;
   onNavChange: (mode: FeedNavMode) => void;
   onFilterChange: (filter: FeedFilter) => void;
@@ -35,6 +36,7 @@ const FeedHeaderComponent: React.FC<FeedHeaderProps> = ({
   availableCount,
   visibleCount,
   sessionReviewed,
+  comboStreak,
   repeatActive,
   onNavChange,
   onFilterChange,
@@ -62,6 +64,7 @@ const FeedHeaderComponent: React.FC<FeedHeaderProps> = ({
         </div>
 
         <div className="feed-head-actions">
+          {comboStreak >= 3 && <span className="feed-combo-badge" role="status" aria-live="polite">🔥 Combo x{comboStreak}</span>}
           {repeatActive && (
             <button
               type="button"
