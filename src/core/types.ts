@@ -250,6 +250,8 @@ export interface Profile {
   lastDay: string | null;
   freezes: number;
   decks: DeckItem[];
+  deletedDeckIds?: string[];
+  deletedWordIds?: string[];
   folders: FolderItem[];
   folderTombs: Record<string, number>;
   inbox: InboxItem[];

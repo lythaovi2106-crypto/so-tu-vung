@@ -2039,7 +2039,7 @@ details.card > summary::-webkit-details-marker { display: none; }
 .dc-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 13.5px; color: var(--muted); font-weight: 600; }
 .due-n { color: var(--word); }
 .progress.thin { height: 7px; }
-.dc-actions { display: flex; gap: 6px; align-items: center; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+.dc-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
 .dc-actions .btn { margin-right: auto; }
 .crumbs { font-size: 13.5px; color: var(--muted); margin-bottom: 6px; }
 .crumbs a { color: var(--muted); }

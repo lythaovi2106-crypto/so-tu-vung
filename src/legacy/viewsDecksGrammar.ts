@@ -8,6 +8,7 @@ import {
   deckById,
   deckOf,
   deckStats,
+  deleteDecks,
   deleteFolderTree,
   folderById,
   makeWord,
@@ -129,10 +130,11 @@ export function viewDecks(main: HTMLElement): void {
       <button class="btn primary big" data-act="newdeck">＋ Tạo bộ từ</button>
       ${f ? '' : '<button class="btn big btn-folder" data-act="newfolder">＋ Tạo folder</button>'}
       <button class="btn big" data-act="topic" ${aiOn() ? '' : `disabled title="${esc(aiHint())}"`}>✨ Tạo bộ theo chủ đề</button>
+      ${f ? '' : '<button class="btn big" data-act="cleanup">🧹 Dọn bộ rác / chưa học</button>'}
     </div>
     ${
       DK.sel.size
-        ? `<div class="bulk"><b>Đã chọn ${DK.sel.size} bộ</b><button class="btn sm primary" data-act="selstudy">▶ Học các bộ đã chọn</button><button class="btn sm" data-act="selfeed">🚀 Đẩy lên Newsfeed</button><button class="btn sm" data-act="selgames">🎮 Chơi game</button><select class="btn sm" id="sel-move" style="width:auto" aria-label="Chuyển vào folder"><option value="">Chuyển vào folder…</option><option value="__none">(Không thuộc folder nào)</option>${p.folders
+        ? `<div class="bulk"><b>Đã chọn ${DK.sel.size} bộ</b><button class="btn sm primary" data-act="selstudy">▶ Học các bộ đã chọn</button><button class="btn sm" data-act="selfeed">🚀 Đẩy lên Newsfeed</button><button class="btn sm" data-act="selgames">🎮 Chơi game</button><button class="btn sm danger" data-act="seldelete">🗑 Xoá các bộ đã chọn</button><select class="btn sm" id="sel-move" style="width:auto" aria-label="Chuyển vào folder"><option value="">Chuyển vào folder…</option><option value="__none">(Không thuộc folder nào)</option>${p.folders
             .map(x => `<option value="${esc(x.id)}">📁 ${esc(x.name)}</option>`)
             .join('')}</select><button class="btn sm ghost" data-act="selclear">Bỏ chọn</button></div>`
         : ''
@@ -203,6 +205,42 @@ export function viewDecks(main: HTMLElement): void {
       if (nf) render();
     }
     if (act === 'topic') openTopicDeck({ folder: f ? f.id : '' });
+    if (act === 'cleanup') {
+      const candidates = p.decks.filter(deck => {
+        const words = wordsInDeck('d:' + deck.id, true);
+        const hasProgress = words.some(
+          word =>
+            (word.srs?.reps || 0) > 0 ||
+            (word.srs?.state || 0) > 0 ||
+            Boolean(word.srs?.last) ||
+            (word.srs?.ivl || 0) > 0,
+        );
+        return words.length === 0 || !hasProgress;
+      });
+      if (!candidates.length) {
+        toast('Không có bộ trống hoặc chưa học nào cần dọn.', 'ok');
+        return;
+      }
+      const wordCount = candidates.reduce(
+        (sum, deck) => sum + wordsInDeck('d:' + deck.id, true).length,
+        0,
+      );
+      const names = candidates.map(deck => deck.name).join(', ');
+      if (
+        await confirmBox(
+          `Sẽ xoá ${candidates.length} bộ không có tiến độ học (${wordCount} từ): ${names}. Toàn bộ từ trong các bộ này cũng sẽ bị xoá và ghi dấu để không được đồng bộ khôi phục. Các bộ có tiến độ sẽ được giữ nguyên.`,
+          'Dọn bộ rác',
+        )
+      ) {
+        const result = deleteDecks(
+          candidates.map(deck => deck.id),
+          true,
+        );
+        DK.sel.clear();
+        render();
+        toast(`Đã dọn ${result.decks} bộ và ${result.words} từ.`, 'ok');
+      }
+    }
     if (act === 'open' && dId) {
       DK.open = dId;
       render();
@@ -262,6 +300,23 @@ export function viewDecks(main: HTMLElement): void {
       pushToNewsfeed('m:' + [...DK.sel].join(','), `${DK.sel.size} bộ đã chọn`);
     }
     if (act === 'selgames') goGames('m:' + [...DK.sel].join(','));
+    if (act === 'seldelete') {
+      const ids = [...DK.sel];
+      const wordCount = ids.reduce(
+        (sum, id) => sum + wordsInDeck('d:' + id, true).length,
+        0,
+      );
+      if (
+        await confirmBox(
+          `Xoá vĩnh viễn ${ids.length} bộ đã chọn cùng toàn bộ ${wordCount} từ bên trong? Bộ và từ đã xoá sẽ được ghi dấu để không bị Gist khôi phục.`,
+          'Xoá các bộ đã chọn',
+        )
+      ) {
+        const result = deleteDecks(ids, true);
+        render();
+        toast(`Đã xoá ${result.decks} bộ và ${result.words} từ.`, 'ok');
+      }
+    }
     if (act === 'selclear') {
       DK.sel.clear();
       render();
@@ -293,7 +348,7 @@ export function deckDetail(main: HTMLElement, d: DeckItem, opts: { from?: string
     <section class="card deck-hero"><span class="dh-ic">${esc(d.icon || '📘')}</span><div style="flex:1;min-width:200px"><h1>${esc(d.name)}</h1>${d.desc ? `<p class="muted">${esc(d.desc)}</p>` : ''}</div>
       <div class="row"><button class="btn primary big" data-act="study">▶ Học bộ này${st.todo ? ' · ' + st.todo : ''}</button><button class="btn big" data-act="feed">🚀 Đẩy lên Newsfeed</button><button class="btn big" data-act="games">🎮 Chơi game</button><button class="btn" data-act="map">🗺 Sơ đồ tư duy</button>${
         isG ? '<button class="btn" data-act="drill">🧩 Luyện bài tập</button>' : ''
-      }<button class="btn" data-act="custom">Ôn tuỳ chọn</button><button class="btn" data-act="edit">✎ Sửa bộ</button></div></section>
+      }<button class="btn" data-act="custom">Ôn tuỳ chọn</button><button class="btn" data-act="edit">✎ Sửa bộ</button><button class="btn danger" data-act="del">🗑 Xoá bộ</button></div></section>
     ${isG && gk.length ? `<div class="row">${gk.map(([k, n]) => `<span class="chip-s" title="${GK[k].d}">${GK[k].ic} ${GK[k].l}: ${n}</span>`).join('')}</div>` : ''}
     ${ov ? `<details class="card" open><summary class="row between" style="cursor:pointer"><h3>Tổng quan chủ điểm</h3><span class="small muted">bấm để thu gọn</span></summary><div style="margin-top:12px">${renderGrammar(ov, { memoOpen: true })}</div></details>` : ''}
     ${kpiTiles(st)}
@@ -365,6 +420,7 @@ export function deckDetail(main: HTMLElement, d: DeckItem, opts: { from?: string
       const x = await openDeckEditor(d);
       if (x) render();
     }
+    if (act === 'del') deleteDeckFlow(d);
     if (act === 'manual') {
       const it = parseInputList(ta.value, DD_TYPE === 'word')[0];
       openEditor(null, { word: it?.word || '', context: it?.context || '', deck: d.id, type: DD_TYPE });

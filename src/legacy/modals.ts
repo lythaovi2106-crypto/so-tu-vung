@@ -48,6 +48,7 @@ import {
   deckOf,
   deckOptions,
   defaultDeckId,
+  deleteDecks,
   deleteWord,
   findByWord,
   folderById,
@@ -603,7 +604,15 @@ export function openEditor(id: string | null, preset?: any): void {
     return;
   }
   const isNew = !id;
-  const w = isNew ? makeWord(preset || { word: '' }, preset?.deck || defaultDeckId()) : S.words.get(id);
+  const targetDeck = preset?.deck || defaultDeckId();
+  if (
+    isNew &&
+    (!targetDeck || (S.profile.deletedDeckIds || []).includes(targetDeck))
+  ) {
+    toast('Hãy tạo một bộ từ mới trước khi thêm thẻ.', 'err');
+    return;
+  }
+  const w = isNew ? makeWord(preset || { word: '' }, targetDeck) : S.words.get(id);
   if (!w) return;
   const lines = (a?: string[]) => (a || []).join('\n');
   const m = openModal(`
@@ -992,15 +1001,8 @@ export function deleteDeckFlow(d: DeckItem | undefined): void {
           w.deck = to;
           persistWord(w);
         });
-      } else ws.forEach(w => deleteWord(w.id));
-      S.profile.decks = S.profile.decks.filter(x => x.id !== d.id);
-      if (!S.profile.decks.length) {
-        S.profile.decks.push({ id: 'Chung', name: 'Chung', folder: '', icon: '📘', desc: '', created: now() });
       }
-      if ((S.profile.settings.scope || '').includes(d.id)) S.profile.settings.scope = 'all';
-      DK.sel.delete(d.id);
-      if (DK.open === d.id) DK.open = null;
-      saveProfile();
+      deleteDecks([d.id], mode !== 'move');
       closeModal();
       toast('Đã xoá bộ.', 'ok');
       render();

@@ -147,6 +147,8 @@ export function defaultProfile(): Profile {
     lastDay: null,
     freezes: 0,
     decks: [{ id: 'Chung', name: 'Chung', folder: '', icon: '📘', desc: 'Bộ mặc định', created: 0 }],
+    deletedDeckIds: [],
+    deletedWordIds: [],
     folders: [],
     folderTombs: {},
     inbox: [],
@@ -324,6 +326,123 @@ export function exportData() {
   return { app: 'sotuvung', version: 2, exported: new Date().toISOString(), ...clone(snapshot()) };
 }
 
+function deckIdAliases(decks: unknown): Map<string, string> {
+  const byId = new Map<string, DeckItem>();
+  for (const raw of Array.isArray(decks) ? decks : []) {
+    if (!raw) continue;
+    const deck: DeckItem =
+      typeof raw === 'string'
+        ? { id: raw, name: raw, folder: '', icon: '📘', desc: '', created: 0 }
+        : raw;
+    if (!deck.id) continue;
+    byId.set(deck.id, {
+      ...byId.get(deck.id),
+      ...deck,
+      folder: deck.folder || '',
+      icon: deck.icon || '📘',
+      desc: deck.desc || '',
+      created: deck.created || 0,
+    });
+  }
+  const aliases = new Map<string, string>();
+  const canonicalByDay = new Map<number, string>();
+  for (const deck of byId.values()) {
+    if (typeof deck.hk !== 'number') continue;
+    const current = canonicalByDay.get(deck.hk);
+    if (!current || deck.id.localeCompare(current) < 0) {
+      canonicalByDay.set(deck.hk, deck.id);
+    }
+  }
+  for (const deck of byId.values()) {
+    aliases.set(
+      deck.id,
+      typeof deck.hk === 'number'
+        ? canonicalByDay.get(deck.hk) || deck.id
+        : deck.id,
+    );
+  }
+  return aliases;
+}
+
+function uniqueDecks(decks: unknown): DeckItem[] {
+  const sourceById = new Map<string, DeckItem>();
+  for (const raw of Array.isArray(decks) ? decks : []) {
+    if (!raw) continue;
+    const deck: DeckItem =
+      typeof raw === 'string'
+        ? { id: raw, name: raw, folder: '', icon: '📘', desc: '', created: 0 }
+        : raw;
+    if (!deck.id) continue;
+    sourceById.set(deck.id, {
+      ...sourceById.get(deck.id),
+      ...deck,
+      folder: deck.folder || '',
+      icon: deck.icon || '📘',
+      desc: deck.desc || '',
+      created: deck.created || 0,
+    });
+  }
+  const sourceDecks = [...sourceById.values()];
+  const aliases = deckIdAliases(sourceDecks);
+  const canonicalFirst = sourceDecks.sort((a, b) => {
+    const aCanonical = aliases.get(a.id) === a.id;
+    const bCanonical = aliases.get(b.id) === b.id;
+    if (aCanonical !== bCanonical) return aCanonical ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+  const byId = new Map<string, DeckItem>();
+  for (const deck of canonicalFirst) {
+    const id = aliases.get(deck.id) || deck.id;
+    const previous = byId.get(id);
+    byId.set(id, {
+      ...deck,
+      ...previous,
+      id,
+      folder: previous?.folder ?? deck.folder,
+      icon: previous?.icon || deck.icon || '📘',
+      desc: previous?.desc || deck.desc || '',
+      created: previous?.created || deck.created || 0,
+    });
+  }
+  return [...byId.values()];
+}
+
+function uniqueIds(ids: unknown): string[] {
+  return [...new Set((Array.isArray(ids) ? ids : []).filter((id): id is string => typeof id === 'string' && Boolean(id)))];
+}
+
+export function pruneDeletedDecks(profile: Profile): Profile {
+  const p = profile || defaultProfile();
+  const aliases = deckIdAliases(p.decks);
+  const deletedDeckIds = new Set(uniqueIds(p.deletedDeckIds));
+  for (const [id, canonical] of aliases) {
+    if (deletedDeckIds.has(id)) deletedDeckIds.add(canonical);
+  }
+  p.deletedDeckIds = [...deletedDeckIds];
+  p.deletedWordIds = uniqueIds(p.deletedWordIds);
+  const deleted = new Set(p.deletedDeckIds);
+  p.decks = uniqueDecks(p.decks).filter(deck => !deleted.has(deck.id));
+  if (p.hk?.decks) {
+    for (const [day, deckId] of Object.entries(p.hk.decks)) {
+      const canonical = aliases.get(deckId) || deckId;
+      if (deleted.has(canonical) || deleted.has(deckId)) delete p.hk.decks[Number(day)];
+      else p.hk.decks[Number(day)] = canonical;
+    }
+  }
+
+  const scope = p.settings?.scope || '';
+  if (scope.startsWith('d:') && deleted.has(scope.slice(2))) {
+    p.settings.scope = 'all';
+  } else if (scope.startsWith('m:')) {
+    const remaining = scope
+      .slice(2)
+      .split(',')
+      .filter(id => id && !deleted.has(id));
+    p.settings.scope = remaining.length ? `m:${remaining.join(',')}` : 'all';
+  }
+  return p;
+}
+
 export function pruneDeletedFolders(profile: Profile): Profile {
   const p = profile || defaultProfile();
   const tombs = p.folderTombs || {};
@@ -342,7 +461,7 @@ export function pruneDeletedFolders(profile: Profile): Profile {
     }
   }
   p.folders = [...byId.values()].filter(f => !removed.has(f.id));
-  p.decks = (p.decks || []).map(d => (removed.has(d.folder) ? { ...d, folder: '' } : d));
+  p.decks = uniqueDecks(p.decks).map(d => (removed.has(d.folder) ? { ...d, folder: '' } : d));
   if (p.settings?.scope && removed.has(p.settings.scope.slice(2))) p.settings.scope = 'all';
   p.folderTombs = tombs;
   return p;
@@ -351,6 +470,7 @@ export function pruneDeletedFolders(profile: Profile): Profile {
 export function mergeProfile(p: Partial<Profile> | undefined): Profile {
   const base = defaultProfile();
   if (!p) return base;
+  const aliases = deckIdAliases(p.decks);
   const out: Profile = {
     ...base,
     ...p,
@@ -359,20 +479,25 @@ export function mergeProfile(p: Partial<Profile> | undefined): Profile {
     owned: p.owned || ['leaf'],
     folders: p.folders || [],
     folderTombs: { ...(p.folderTombs || {}) },
-    decks:
-      p.decks && p.decks.length
-        ? p.decks.map(d =>
-            typeof d === 'string'
-              ? { id: d, name: d, folder: '', icon: '📘', desc: '', created: 0 }
-              : { ...d, folder: d.folder || '', icon: d.icon || '📘', desc: d.desc || '', created: d.created || 0 },
-          )
-        : base.decks,
+    hk: p.hk
+      ? { ...p.hk, decks: { ...(p.hk.decks || {}) } }
+      : p.hk,
+    deletedDeckIds: uniqueIds(p.deletedDeckIds),
+    deletedWordIds: uniqueIds(p.deletedWordIds),
+    decks: Array.isArray(p.decks)
+      ? uniqueDecks(p.decks)
+      : base.decks,
   };
   if (!(p.settings && p.settings.scope)) {
     const old = (p.settings as any)?.deck;
     out.settings.scope = old && old !== 'all' ? 'd:' + old : 'all';
   }
-  return pruneDeletedFolders(out);
+  if (out.hk?.decks) {
+    for (const [day, deckId] of Object.entries(out.hk.decks)) {
+      out.hk.decks[Number(day)] = aliases.get(deckId) || deckId;
+    }
+  }
+  return pruneDeletedDecks(pruneDeletedFolders(out));
 }
 
 export function mergeData(a: any, b: any) {
@@ -394,6 +519,10 @@ export function mergeData(a: any, b: any) {
   }
   const pa = a.profile;
   const pb = b.profile;
+  const aliases = deckIdAliases([
+    ...(pa?.decks || []),
+    ...(pb?.decks || []),
+  ]);
   let profile: Profile = !pa ? mergeProfile(pb) : !pb ? mergeProfile(pa) : (pb.upd || 0) > (pa.upd || 0) ? mergeProfile(pb) : mergeProfile(pa);
   if (pa && pb) {
     profile = clone(profile);
@@ -406,9 +535,41 @@ export function mergeData(a: any, b: any) {
     profile.decks = union(profile.decks, other.decks) as DeckItem[];
     profile.folders = union(profile.folders, other.folders) as FolderItem[];
     profile.folderTombs = { ...(profile.folderTombs || {}), ...(other.folderTombs || {}) };
+    profile.deletedDeckIds = uniqueIds([
+      ...(profile.deletedDeckIds || []),
+      ...(other.deletedDeckIds || []),
+    ]);
+    profile.deletedWordIds = uniqueIds([
+      ...(profile.deletedWordIds || []),
+      ...(other.deletedWordIds || []),
+    ]);
     profile.owned = [...new Set([...(profile.owned || []), ...(other.owned || [])])];
   }
-  profile = pruneDeletedFolders(profile);
+  profile = pruneDeletedDecks(pruneDeletedFolders(profile));
+  if (profile.hk?.decks) {
+    for (const [day, deckId] of Object.entries(profile.hk.decks)) {
+      profile.hk.decks[Number(day)] = aliases.get(deckId) || deckId;
+    }
+  }
+  profile.deletedWordIds = uniqueIds([
+    ...(profile.deletedWordIds || []),
+    ...Object.keys(tombs),
+  ]);
+  for (const id of profile.deletedWordIds) {
+    if (!tombs[id]) tombs[id] = now();
+  }
+  const deletedWords = new Set(profile.deletedWordIds);
+  const deletedDecks = new Set(profile.deletedDeckIds);
+  const liveWords = [...words.values()]
+    .map(word => {
+      const canonical = aliases.get(deckOf(word));
+      return canonical && canonical !== word.deck
+        ? { ...word, deck: canonical }
+        : word;
+    })
+    .filter(
+      word => !deletedWords.has(word.id) && !deletedDecks.has(deckOf(word)),
+    );
   const days = clone((a.log && a.log.days) || {});
   for (const [k, d] of Object.entries<any>((b.log && b.log.days) || {})) {
     const x = days[k] || {};
@@ -419,7 +580,7 @@ export function mergeData(a: any, b: any) {
     days[k] = m;
   }
   return {
-    words: [...words.values()],
+    words: liveWords,
     profile,
     log: { days, upd: Math.max(a.log?.upd || 0, b.log?.upd || 0) },
     tombs,
@@ -437,16 +598,57 @@ export function signature(d: any): string {
     '|' +
     (d.log?.upd || 0) +
     '|' +
-    Object.keys(d.tombs || {}).length
+    Object.keys(d.tombs || {}).length +
+    '|' +
+    (d.profile?.deletedDeckIds || []).slice().sort().join(',') +
+    '|' +
+    (d.profile?.deletedWordIds || []).slice().sort().join(',') +
+    '|' +
+    (d.words || [])
+      .map((w: any) => w.id + ':' + (w.deck || ''))
+      .sort()
+      .join(',') +
+    '|' +
+    (d.profile?.decks || [])
+      .map((deck: DeckItem) => `${deck.id}:${deck.hk || ''}`)
+      .sort()
+      .join(',')
   );
 }
 
 export function applyData(d: any): void {
   if (!d) return;
-  S.words = new Map((d.words || []).filter((w: any) => w && w.id).map((w: any) => [w.id, w]));
+  const aliases = deckIdAliases(d.profile?.decks);
   S.profile = mergeProfile(d.profile);
   S.log = d.log && d.log.days ? d.log : { days: {} };
-  S.tombs = d.tombs || {};
+  S.tombs = { ...(d.tombs || {}) };
+  S.profile.deletedWordIds = uniqueIds([
+    ...(S.profile.deletedWordIds || []),
+    ...Object.keys(S.tombs),
+  ]);
+  for (const id of S.profile.deletedWordIds) {
+    if (!S.tombs[id]) S.tombs[id] = now();
+  }
+  const deletedWords = new Set(S.profile.deletedWordIds);
+  const deletedDecks = new Set(S.profile.deletedDeckIds || []);
+  S.words = new Map(
+    (d.words || [])
+      .filter(
+        (w: any) =>
+          w &&
+          w.id &&
+          !deletedWords.has(w.id) &&
+          !deletedDecks.has(deckOf(w)),
+      )
+      .map((w: any) => {
+        const canonical = aliases.get(deckOf(w));
+        return [
+          w.id,
+          canonical && canonical !== w.deck ? { ...w, deck: canonical } : w,
+        ];
+      }),
+  );
+  S.profile = pruneDeletedDecks(S.profile);
   ensureDecksForWords();
   repairSpecialCollections();
 }
@@ -472,12 +674,24 @@ export function defaultDeckId(): string {
     const d = S.profile.decks.find(x => x.folder === sc.slice(2));
     if (d) return d.id;
   }
-  return (S.profile.decks[0] || ensureDeck('Chung')).id;
+  if (S.profile.decks[0]) return S.profile.decks[0].id;
+  if (
+    S.profile.sampleLoaded ||
+    (S.profile.deletedDeckIds || []).length ||
+    (S.profile.deletedWordIds || []).length ||
+    Object.keys(S.tombs).length
+  ) {
+    return '';
+  }
+  return ensureDeck('Chung').id;
 }
 
 export function ensureDeck(id: string, name?: string): DeckItem {
   let d = deckById(id);
   if (d) return d;
+  if ((S.profile.deletedDeckIds || []).includes(id)) {
+    throw new Error(`Deck "${id}" has been deleted and cannot be restored implicitly.`);
+  }
   d = { id, name: name || id, folder: '', icon: '📘', desc: '', created: now() };
   S.profile.decks.push(d);
   return d;
@@ -524,7 +738,15 @@ export function deleteFolderTree(folderId: string): Set<string> {
 
 export function ensureDecksForWords(): void {
   let added = false;
+  const deletedDecks = new Set(S.profile.deletedDeckIds || []);
+  const hasDeletedHistory =
+    S.profile.sampleLoaded ||
+    deletedDecks.size > 0 ||
+    (S.profile.deletedWordIds || []).length > 0 ||
+    Object.keys(S.tombs).length > 0;
   for (const w of S.words.values()) {
+    if (!w.deck && hasDeletedHistory) continue;
+    if (deletedDecks.has(deckOf(w))) continue;
     if (!deckById(deckOf(w))) {
       ensureDeck(deckOf(w));
       added = true;
@@ -637,11 +859,64 @@ export function persistWord(w: WordItem): void {
 
 export function deleteWord(id: string): void {
   S.words.delete(id);
-  S.tombs[id] = now();
-  cacheSaveSoon();
-  refreshBadges();
-  emitStore();
-  Sync.soon();
+  const stamp = now();
+  S.tombs[id] = stamp;
+  S.profile.deletedWordIds = uniqueIds([
+    ...(S.profile.deletedWordIds || []),
+    id,
+  ]);
+  S.profile.upd = stamp;
+  saveProfile();
+}
+
+export function deleteDecks(
+  ids: Iterable<string>,
+  deleteContents = false,
+): { decks: number; words: number } {
+  const deckIds = new Set([...ids].filter(Boolean));
+  if (!deckIds.size) return { decks: 0, words: 0 };
+
+  const stamp = now();
+  let deletedWords = 0;
+  if (deleteContents) {
+    for (const [wordId, word] of S.words) {
+      if (!deckIds.has(deckOf(word))) continue;
+      S.words.delete(wordId);
+      S.tombs[wordId] = stamp;
+      deletedWords++;
+    }
+    S.profile.deletedWordIds = uniqueIds([
+      ...(S.profile.deletedWordIds || []),
+      ...Object.keys(S.tombs),
+    ]);
+  }
+
+  const before = S.profile.decks.length;
+  S.profile.deletedDeckIds = uniqueIds([
+    ...(S.profile.deletedDeckIds || []),
+    ...deckIds,
+  ]);
+  S.profile.decks = uniqueDecks(S.profile.decks).filter(
+    deck => !deckIds.has(deck.id),
+  );
+  const removed = new Set(S.profile.deletedDeckIds);
+  const scope = S.profile.settings.scope || '';
+  if (scope.startsWith('d:') && removed.has(scope.slice(2))) {
+    S.profile.settings.scope = 'all';
+  } else if (scope.startsWith('m:')) {
+    const remaining = scope
+      .slice(2)
+      .split(',')
+      .filter(id => id && !removed.has(id));
+    S.profile.settings.scope = remaining.length
+      ? `m:${remaining.join(',')}`
+      : 'all';
+  }
+  deckIds.forEach(id => DK.sel.delete(id));
+  if (DK.open && deckIds.has(DK.open)) DK.open = null;
+  S.profile.upd = stamp;
+  saveProfile();
+  return { decks: before - S.profile.decks.length, words: deletedWords };
 }
 
 const flushProfile = debounce(() => {
@@ -1119,6 +1394,23 @@ export function findByWord(word: string, deck?: string): WordItem | null {
 }
 
 export function loadSample(): void {
+  const deletedDecks = new Set(S.profile.deletedDeckIds || []);
+  const hasPriorData =
+    S.words.size > 0 ||
+    S.profile.sampleLoaded ||
+    (S.profile.deletedDeckIds || []).length > 0 ||
+    (S.profile.deletedWordIds || []).length > 0 ||
+    Object.keys(S.tombs).length > 0 ||
+    S.profile.decks.some(deck => deck.id !== 'Chung');
+  if (
+    hasPriorData ||
+    deletedDecks.has(SAMPLE_DECK) ||
+    deletedDecks.has(SAMPLE_DECK2)
+  ) {
+    toast('Không nạp lại bộ mẫu vì sổ này đã có dữ liệu hoặc đã ghi nhận thao tác xoá.', 'err');
+    return;
+  }
+
   const sd = ensureDeck(SAMPLE_DECK);
   sd.icon = '🏠';
   sd.desc = sd.desc || 'Các phòng và khu vực trong nhà';
