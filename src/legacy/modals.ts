@@ -2041,6 +2041,8 @@ function mmRenderTeaching(): void {
   panel.innerHTML = `<div class="mm-teach-head">
       <div><span class="small muted">GIA SƯ SỔ TAY</span><h2>${esc(content.title)}</h2></div>
       <div class="mm-teach-head-actions">
+        <button type="button" class="btn sm" data-teach="listen">🔊 Nghe</button>
+        <button type="button" class="btn sm" data-teach="${content.word ? 'open' : 'preview'}">🃏 Xem thẻ Flashcard</button>
         <button type="button" class="btn sm" data-teach="collapse" aria-expanded="${!MM.teachingCollapsed}">◧ Thu gọn</button>
         <button type="button" class="icon-btn" data-teach="close" aria-label="Đóng phần giảng">✕</button>
       </div>
@@ -2064,32 +2066,32 @@ function mmRenderTeaching(): void {
       ${MM.teachingBusyKey === key ? '<p class="mm-teach-status" role="status"><span class="spin"></span> AI đang soạn lời giảng…</p>' : ''}
       ${MM.teachingError ? `<p class="mm-teach-error" role="alert">${esc(MM.teachingError)}</p>` : ''}
       ${!available ? '<p class="mm-teach-status">Đang dùng ghi chú sẵn có trên thẻ. Bật AI trong Cài đặt để tạo lời giảng riêng.</p>' : ''}
+      <button type="button" class="btn sm primary" data-teach="ai" ${available && MM.teachingBusyKey !== key ? '' : 'disabled'}>✨ AI giảng dễ hiểu</button>
+      <section class="mm-chat-history">
+        <div class="mm-chat-title"><b>💬 Hỏi tiếp Gia sư AI</b><span>Lịch sử được giữ theo nhánh đang chọn</span></div>
+        <div class="mm-chat-thread" data-chat-thread aria-live="polite">${renderAiChatBubbles(displayMessages)}</div>
+      </section>
+      ${MM.aiSaveNotice ? `<div class="mm-chat-save-notice" role="status"><span>${esc(MM.aiSaveNotice.message)}</span><button type="button" class="btn sm" data-teach="open-saved-deck">Xem bộ này →</button></div>` : ''}
     </div>
-    <section class="mm-chat">
-      <div class="mm-chat-title"><b>💬 Hỏi tiếp Gia sư AI</b><span>Lịch sử được giữ theo nhánh đang chọn</span></div>
-      <div class="mm-chat-thread" data-chat-thread aria-live="polite">${renderAiChatBubbles(displayMessages)}</div>
+    <div class="mm-teach-footer">
       <div class="mm-chat-prompts">${quickQuestions.map(question => `<button type="button" class="chip" data-chat-prompt="${esc(question)}" ${chatBusy ? 'disabled' : ''}>${esc(question)}</button>`).join('')}</div>
       <form class="mm-chat-compose" data-chat-form>
         <textarea rows="2" data-chat-input aria-label="Câu hỏi cho Gia sư AI" placeholder="Hỏi bất kỳ điều gì về chủ điểm này…" ${chatBusy ? 'disabled' : ''}></textarea>
         <button type="submit" class="btn sm primary" ${chatBusy ? 'disabled' : ''}>Gửi / Hỏi ✨</button>
       </form>
-    </section>
-    <section class="mm-chat-save">
-      <label for="mm-ai-save-target">Lưu vào:</label>
-      <select id="mm-ai-save-target" data-ai-save-target aria-label="Chọn bộ lưu từ từ Gia sư AI">${aiDeckOptions}</select>
-      <form class="mm-chat-save-form" data-ai-save-form>
-        <input type="text" data-ai-save-term value="${esc(savedTerm)}" maxlength="80" placeholder="Từ/cụm từ cần lưu…" aria-label="Từ hoặc cụm từ cần lưu">
-        <button type="submit" class="btn sm">＋ Lưu từ / cụm từ mới</button>
-      </form>
-    </section>
-    ${MM.aiSaveNotice ? `<div class="mm-chat-save-notice" role="status"><span>${esc(MM.aiSaveNotice.message)}</span><button type="button" class="btn sm" data-teach="open-saved-deck">Xem bộ này →</button></div>` : ''}
-    <div class="mm-teach-actions">
-      <button type="button" class="btn sm" data-teach="listen">🔊 Nghe</button>
-      <button type="button" class="btn sm primary" data-teach="ai" ${available && MM.teachingBusyKey !== key ? '' : 'disabled'}>✨ AI giảng dễ hiểu</button>
-      ${content.word ? '<button type="button" class="btn sm" data-teach="open">🃏 Xem thẻ Flashcard</button>' : ''}
+      <section class="mm-chat-save">
+        <label for="mm-ai-save-target">Lưu vào:</label>
+        <select id="mm-ai-save-target" data-ai-save-target aria-label="Chọn bộ lưu từ từ Gia sư AI">${aiDeckOptions}</select>
+        <form class="mm-chat-save-form" data-ai-save-form>
+          <input type="text" data-ai-save-term value="${esc(savedTerm)}" maxlength="80" placeholder="Từ/cụm từ cần lưu…" aria-label="Từ hoặc cụm từ cần lưu">
+          <button type="submit" class="btn sm">＋ Lưu từ / cụm từ mới</button>
+        </form>
+      </section>
     </div>`;
-  const thread = panel.querySelector<HTMLElement>('[data-chat-thread]');
-  if (thread) thread.scrollTop = thread.scrollHeight;
+  if (chatMessages.length) {
+    const scrollContent = panel.querySelector<HTMLElement>('.mm-teach-content');
+    if (scrollContent) scrollContent.scrollTop = scrollContent.scrollHeight;
+  }
 }
 
 function pathParentLabel(root: MindMapNode, id: string): string {
@@ -2257,7 +2259,7 @@ function mmResizePointerMove(event: Event): void {
   const coord = axis === 'x' ? pointer.clientX : pointer.clientY;
   const delta = MM.resizeStartCoord - coord;
   const min = axis === 'x' ? 280 : window.innerHeight * 0.28;
-  const max = axis === 'x' ? window.innerWidth * 0.75 : window.innerHeight * 0.85;
+  const max = axis === 'x' ? window.innerWidth * 0.45 : window.innerHeight * 0.85;
   MM.resizePendingSize = clamp(MM.resizeStartSize + delta, min, max);
   if (!MM.resizeFrame) {
     MM.resizeFrame = requestAnimationFrame(() => {
@@ -2425,13 +2427,30 @@ async function mmTeachTool(event: Event): Promise<void> {
   }
   const content = mmTeachingContent(node);
   if (action === 'listen') {
-    void RepeatController.speakOnce(content.word?.word || node.t, 1, content.word?.id);
+    void Speech.speak(content.word?.word || node.t);
     return;
   }
   if (action === 'open' && content.word) {
     const wordId = content.word.id;
     closeMindMap();
     openWord(wordId);
+    return;
+  }
+  if (action === 'preview' && !content.word) {
+    const preview = openModal(`<div class="modal-head">
+        <div><span class="small muted">FLASHCARD XEM TRƯỚC</span><h3>${esc(content.title)}</h3></div>
+        <button type="button" class="icon-btn" data-preview-close aria-label="Đóng">✕</button>
+      </div>
+      <article class="mm-preview-card">
+        <section><span>MẶT TRƯỚC</span><h2>${esc(node.t)}</h2><p>${esc(content.context)}</p></section>
+        <section><span>MẶT SAU</span><p>${esc(content.summary)}</p>
+          ${content.examples.length ? `<b>Ví dụ & cách dùng</b><ul>${content.examples.slice(0, 5).map(example => `<li>${esc(example)}</li>`).join('')}</ul>` : ''}
+          ${content.pitfalls.length ? `<b>Mẹo / lỗi hay gặp</b><ul>${content.pitfalls.slice(0, 5).map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}
+        </section>
+      </article>`, { cls: 'sm' });
+    preview.addEventListener('click', previewEvent => {
+      if ((previewEvent.target as Element).closest('[data-preview-close]')) closeModal();
+    });
     return;
   }
   if (action !== 'ai' || !aiOn()) return;

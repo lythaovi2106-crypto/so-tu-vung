@@ -2190,14 +2190,17 @@ details.card > summary::-webkit-details-marker { display: none; }
 .mm-note-items .mm-note-node { min-height: 36px; border-left: 3px solid var(--accent); font-size: 13px; }
 .mm-note-node:hover { border-color: var(--accent); }
 .mm-note-more { display: block; margin: 8px 2px 0; color: var(--muted); font-size: 11px; }
-.mm-teach-drawer { position: absolute; z-index: 6; top: 100px; right: 14px; bottom: 14px; display: flex; flex-direction: column; width: 340px; min-width: 280px; max-width: 75vw; overflow: hidden; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); box-shadow: 0 16px 48px rgba(0, 0, 0, .24); transition: width .16s ease, height .16s ease, border-radius .16s ease, opacity .16s ease; will-change: width, height; }
+.mm-teach-drawer { position: absolute; z-index: 6; top: 100px; right: 14px; bottom: 14px; display: flex; flex-direction: column; width: 420px; min-width: 280px; max-width: 45vw; overflow: hidden; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); box-shadow: 0 16px 48px rgba(0, 0, 0, .24); transition: width .16s ease, height .16s ease, border-radius .16s ease, opacity .16s ease; will-change: width, height; box-sizing: border-box; }
 .mm-teach-drawer.is-resizing { transition: none; }
-.mm-teach-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.mm-teach-head { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.mm-teach-head > div:first-child { flex: 1 1 110px; min-width: 0; }
 .mm-teach-head .small { font-size: 10px; font-weight: 800; letter-spacing: .08em; }
 .mm-teach-head h2 { display: -webkit-box; margin: 3px 0 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 15px; line-height: 1.3; }
-.mm-teach-head-actions { display: flex; align-items: center; gap: 5px; flex: none; }
+.mm-teach-head-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 5px; min-width: 0; }
+.mm-teach-head-actions .btn { padding: 5px 7px; font-size: 10px; white-space: nowrap; }
+.mm-teach-head-actions .icon-btn { flex: none; }
 .mm-teach-mini { display: none; }
-.mm-teach-content { flex: 1; min-height: 0; overflow: auto; padding: 12px 15px; overscroll-behavior: contain; }
+.mm-teach-content { flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 12px 16px; overscroll-behavior: contain; }
 .mm-teach-block, .mm-teach-ai { margin: 0 0 10px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); font-size: 13px; line-height: 1.55; }
 .mm-teach-block b, .mm-teach-ai > b { color: var(--accent-2); }
 .mm-teach-block p { margin: 5px 0 0; }
@@ -2206,27 +2209,33 @@ details.card > summary::-webkit-details-marker { display: none; }
 .mm-teach-ai-output { margin-top: 6px; white-space: pre-wrap; }
 .mm-teach-status, .mm-teach-error { margin: 8px 2px; color: var(--muted); font-size: 12px; }
 .mm-teach-error { color: var(--danger); }
-.mm-teach-actions { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--surface); }
-.mm-chat { display: grid; gap: 7px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface); }
+.mm-chat-history { display: grid; gap: 7px; margin-top: 12px; }
 .mm-chat-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; align-items: baseline; font-size: 12px; }
 .mm-chat-title span { color: var(--muted); font-size: 10.5px; }
-.mm-chat-thread { display: flex; flex-direction: column; gap: 7px; max-height: 150px; min-height: 54px; padding: 7px; overflow: auto; border-radius: 10px; background: var(--bg); overscroll-behavior: contain; }
-.mm-chat-thread .ai-chat-row { max-width: 100%; gap: 5px; }
+.mm-chat-thread { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 8px; overflow: visible; border-radius: 10px; background: var(--bg); }
+.mm-chat-thread .ai-chat-row { width: 100%; max-width: 100%; gap: 5px; box-sizing: border-box; }
 .mm-chat-thread .ai-chat-avatar { flex-basis: 24px; width: 24px; height: 24px; font-size: 12px; }
-.mm-chat-thread .ai-chat-bubble { padding: 6px 9px; }
+.mm-chat-thread .ai-chat-bubble { width: 100%; max-width: 92%; padding: 8px 10px; box-sizing: border-box; }
 .mm-chat-thread .ai-chat-text { font-size: 11.5px; }
+.mm-teach-footer { display: grid; flex: 0 0 auto; gap: 7px; min-width: 0; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--surface); }
 .mm-chat-prompts { display: flex; flex-wrap: wrap; gap: 6px; }
 .mm-chat-prompts .chip { max-width: 100%; white-space: normal; font-size: 10.5px; line-height: 1.3; }
 .mm-chat-compose { display: flex; align-items: flex-end; gap: 6px; }
 .mm-chat-compose textarea { flex: 1; min-width: 0; min-height: 40px; max-height: 90px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--text); font-size: 12px; resize: vertical; }
 .mm-chat-compose button { flex: none; min-height: 40px; }
-.mm-chat-save { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 8px; padding: 7px 12px; border-top: 1px solid var(--line); background: var(--surface); font-size: 11px; }
+.mm-chat-save { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 8px; min-width: 0; padding: 0; font-size: 11px; }
 .mm-chat-save > label { font-weight: 700; }
 .mm-chat-save > select { min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 11px; }
 .mm-chat-save-form { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mm-chat-save-form input { flex: 1; min-width: 0; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 11px; }
 .mm-chat-save-form button { flex: none; white-space: nowrap; font-size: 10px; }
 .mm-chat-save-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px; color: var(--ok); border-top: 1px solid color-mix(in srgb, var(--ok) 30%, var(--line)); background: color-mix(in srgb, var(--ok) 9%, var(--surface)); font-size: 11px; }
+.mm-preview-card { display: grid; gap: 12px; }
+.mm-preview-card section { padding: 14px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface-2); line-height: 1.6; overflow-wrap: anywhere; }
+.mm-preview-card section > span { color: var(--accent-2); font-size: 10px; font-weight: 800; letter-spacing: .08em; }
+.mm-preview-card h2 { margin: 7px 0; font-size: 22px; }
+.mm-preview-card p { margin: 6px 0; }
+.mm-preview-card ul { margin: 5px 0 0; padding-left: 20px; }
 .mm-teach-resize { position: absolute; z-index: 5; display: none; align-items: center; justify-content: center; touch-action: none; user-select: none; }
 .mm-teach-resize-x { top: 0; bottom: 0; left: 0; width: 14px; cursor: ew-resize; border-right: 1px solid transparent; }
 .mm-teach-resize-x::after { content: '⋮'; color: var(--muted); font-size: 18px; line-height: 1; }
@@ -2246,14 +2255,13 @@ details.card > summary::-webkit-details-marker { display: none; }
   .mm-teach-drawer.is-resizing { user-select: none; }
 }
 @media (max-width: 767px) {
-  .mm-teach-drawer { top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto !important; min-width: 0; max-width: none; height: 52vh; min-height: 28vh; max-height: 85vh; }
+  .mm-teach-drawer { top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto !important; min-width: 0; max-width: none; height: 58vh; min-height: 28vh; max-height: 85vh; }
   .mm-teach-drawer.is-collapsed { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); }
   .mm-teach-resize-y { display: flex; }
   .mm-teach-head { padding-top: 25px; }
   .mm-teach-content { padding: 9px 11px; }
-  .mm-chat { padding: 7px 9px; }
-  .mm-chat-thread { max-height: 86px; }
-  .mm-chat-save { padding: 6px 9px; }
+  .mm-teach-footer { gap: 6px; padding: 8px 9px calc(8px + env(safe-area-inset-bottom)); }
+  .mm-chat-save { gap: 5px 7px; }
   .mm-chat-save-form button { padding: 5px 7px; }
 }
 .mm-node { cursor: pointer; }
