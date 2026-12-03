@@ -44,6 +44,7 @@ interface FeedPostCardProps {
   onFuzzy: (post: FeedPost, word: WordItem) => void;
   onOpenWord: (wordId: string) => void;
   onOpenPopover: (anchor: PopoverAnchor) => void;
+  onLookupText: (text: string, sentence: string) => void;
 }
 
 const EXPLORE_TYPES = new Set<FeedPost['type']>([
@@ -92,6 +93,7 @@ const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
   onFuzzy,
   onOpenWord,
   onOpenPopover,
+  onLookupText,
 }) => {
   const isQuizAnswered =
     Boolean(pickedOption) || Boolean(fillSubmitted) || typeof mistakePickedIdx === 'number';
@@ -100,7 +102,11 @@ const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
   const isExplore = EXPLORE_TYPES.has(post.type);
 
   return (
-    <article className="feed-card" data-feed-type={post.type}>
+    <article
+      className="feed-card"
+      data-feed-type={post.type}
+      data-feed-post-id={post.postId}
+    >
       {/* Social Post Header */}
       <div className="feed-post-head">
         <div className="feed-post-author">
@@ -155,6 +161,7 @@ const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
             onToggleReviewReveal={onToggleReviewReveal}
             onOpenWord={onOpenWord}
             onOpenPopover={onOpenPopover}
+            onLookupText={onLookupText}
           />
         ) : (
           <FeedQuizFormats

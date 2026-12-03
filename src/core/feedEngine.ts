@@ -54,6 +54,8 @@ export const QUIZ_POST_TYPES: ReadonlySet<FeedPostType> = new Set([
   'common_mistakes',
 ]);
 
+const MAX_ATTEMPTS = 50;
+
 const NAV_ALLOWED_FORMATS: Record<FeedNavMode, ReadonlySet<FeedPostType>> = {
   discover: new Set([
     'discovery',
@@ -603,12 +605,54 @@ function validateContextQuiz(q: {
 
 /* ================= Real-DB Distractor Picker ================= */
 
+interface FeedWordBuckets {
+  byPos: Map<string, WordItem[]>;
+  byType: Map<string, WordItem[]>;
+}
+
+interface FeedGenerationIndex {
+  allLexical: WordItem[];
+  buckets: FeedWordBuckets;
+  validFormatsByWord: Map<string, FeedPostType[]>;
+  availableCount?: number;
+}
+
+function indexFeedWords(words: WordItem[]): FeedWordBuckets {
+  const byPos = new Map<string, WordItem[]>();
+  const byType = new Map<string, WordItem[]>();
+
+  for (const word of words) {
+    const type = word.type || 'word';
+    const pos = posGroup(word.pos || (type === 'phrase' ? 'phr' : ''));
+    const typeWords = byType.get(type) || [];
+    typeWords.push(word);
+    byType.set(type, typeWords);
+
+    if (pos) {
+      const posWords = byPos.get(pos) || [];
+      posWords.push(word);
+      byPos.set(pos, posWords);
+    }
+  }
+
+  return { byPos, byType };
+}
+
+function createFeedGenerationIndex(allLexical: WordItem[]): FeedGenerationIndex {
+  return {
+    allLexical,
+    buckets: indexFeedWords(allLexical),
+    validFormatsByWord: new Map(),
+  };
+}
+
 export function pickRealDistractors(
   w: WordItem,
   n: number,
   field: 'vi' | 'word',
   pool: WordItem[],
   rng: () => number = () => FeedState.nextRand(),
+  index?: FeedGenerationIndex,
 ): string[] {
   if (n <= 0) return [];
 
@@ -618,41 +662,46 @@ export function pickRealDistractors(
 
   if (!targetNorm) return [];
 
-  const forbiddenNorms = new Set<string>([
-    targetNorm,
-    norm(w.word),
-    ...(w.synonyms || []).map(s => norm(s)),
-    ...(w.antonyms || []).map(s => norm(s)),
-  ]);
-
-  const allLexical = [...S.words.values()].filter(
-    x => x.id !== w.id && isLexical(x),
-  );
-  const poolLexical = pool.filter(x => x.id !== w.id && isLexical(x));
-
-  const seenCandidates = new Set<string>();
-  const combined: WordItem[] = [];
-
-  for (const x of [...poolLexical, ...allLexical]) {
-    if (!seenCandidates.has(x.id)) {
-      seenCandidates.add(x.id);
-      combined.push(x);
-    }
+  const forbiddenNorms = new Set<string>([targetNorm, norm(w.word)]);
+  for (const value of (w.synonyms || []).slice(0, MAX_ATTEMPTS)) {
+    forbiddenNorms.add(norm(value));
+  }
+  for (const value of (w.antonyms || []).slice(0, MAX_ATTEMPTS)) {
+    forbiddenNorms.add(norm(value));
   }
 
-  const samePos = targetPos
-    ? combined.filter(
-        x => posGroup(x.pos || (x.type === 'phrase' ? 'phr' : '')) === targetPos,
-      )
-    : combined.filter(x => (x.type || 'word') === (w.type || 'word'));
+  const allLexical =
+    index?.allLexical ||
+    [...S.words.values()].filter(x => isLexical(x));
+  const wordIndex = index || createFeedGenerationIndex(allLexical);
+  const usePoolFirst = pool !== allLexical && pool.length > 0;
+  const poolBuckets = usePoolFirst ? indexFeedWords(pool) : wordIndex.buckets;
+  const type = w.type || 'word';
+  const samePosPool = targetPos
+    ? poolBuckets.byPos.get(targetPos) || []
+    : poolBuckets.byType.get(type) || [];
+  const samePosAll = targetPos
+    ? wordIndex.buckets.byPos.get(targetPos) || []
+    : wordIndex.buckets.byType.get(type) || [];
+  const sameTypePool = poolBuckets.byType.get(type) || [];
+  const sameTypeAll = wordIndex.buckets.byType.get(type) || [];
 
   const out: string[] = [];
   const usedNorms = new Set<string>();
+  const visitedIds = new Set<string>();
+  let attempts = 0;
 
   const tryPickFrom = (list: WordItem[]) => {
-    const shuffled = seededShuffle(list, rng);
+    if (!list.length || attempts >= MAX_ATTEMPTS) return;
+    const limit = Math.min(list.length, MAX_ATTEMPTS - attempts);
+    const start = Math.floor(rng() * list.length);
 
-    for (const x of shuffled) {
+    for (let i = 0; i < limit; i++) {
+      attempts++;
+      const x = list[(start + i) % list.length];
+      if (visitedIds.has(x.id)) continue;
+      visitedIds.add(x.id);
+      if (x.id === w.id || !isLexical(x)) continue;
       const val = field === 'vi' ? shortVi(x) : wordTerm(x);
       const cleanVal = String(val || '').trim();
       const nv = norm(cleanVal);
@@ -676,13 +725,12 @@ export function pickRealDistractors(
     }
   };
 
-  tryPickFrom(samePos);
+  tryPickFrom(samePosPool);
+  if (out.length < n && usePoolFirst) tryPickFrom(samePosAll);
 
   if (out.length < n && field === 'vi') {
-    const sameType = combined.filter(
-      x => (x.type || 'word') === (w.type || 'word'),
-    );
-    tryPickFrom(sameType);
+    tryPickFrom(sameTypePool);
+    if (out.length < n && usePoolFirst) tryPickFrom(sameTypeAll);
   }
 
   return out;
@@ -700,6 +748,7 @@ export function isWordValidForFormat(
   w: WordItem,
   format: FeedPostType,
   pool: WordItem[],
+  index?: FeedGenerationIndex,
 ): boolean {
   if (!w || !w.id || !String(w.word || '').trim() || !isLexical(w)) {
     return false;
@@ -714,13 +763,13 @@ export function isWordValidForFormat(
 
     case 'guess_meaning': {
       if (!meaning) return false;
-      return pickRealDistractors(w, 2, 'vi', pool).length >= 2;
+      return pickRealDistractors(w, 2, 'vi', pool, undefined, index).length >= 2;
     }
 
     case 'social_poll': {
       if (!meaning) return false;
       if (getClozeCandidates(w, true).length === 0) return false;
-      return pickRealDistractors(w, 2, 'word', pool).length >= 2;
+      return pickRealDistractors(w, 2, 'word', pool, undefined, index).length >= 2;
     }
 
     case 'micro_context': {
@@ -743,7 +792,7 @@ export function isWordValidForFormat(
 
     case 'listening': {
       if (!hasSpeechSupport() || !meaning) return false;
-      return pickRealDistractors(w, 2, 'word', pool).length >= 2;
+      return pickRealDistractors(w, 2, 'word', pool, undefined, index).length >= 2;
     }
 
     case 'fill_blank': {
@@ -766,7 +815,11 @@ export function getValidFormatsForWord(
   pool: WordItem[],
   navMode: FeedNavMode,
   filter: FeedFilter,
+  index?: FeedGenerationIndex,
 ): FeedPostType[] {
+  const cached = index?.validFormatsByWord.get(w.id);
+  if (cached) return cached;
+
   const allowedByNav = NAV_ALLOWED_FORMATS[navMode];
   const out: FeedPostType[] = [];
 
@@ -774,11 +827,12 @@ export function getValidFormatsForWord(
     if (filter === 'quiz' && !QUIZ_POST_TYPES.has(fmt)) {
       continue;
     }
-    if (isWordValidForFormat(w, fmt, pool)) {
+    if (isWordValidForFormat(w, fmt, pool, index)) {
       out.push(fmt);
     }
   }
 
+  index?.validFormatsByWord.set(w.id, out);
   return out;
 }
 
@@ -811,8 +865,12 @@ export function buildFeedPostForType(
   w: WordItem,
   pool: WordItem[],
   rng: () => number = () => FeedState.nextRand(),
+  index?: FeedGenerationIndex,
 ): FeedPost | null {
-  if (!isWordValidForFormat(w, type, pool)) {
+  if (
+    !index?.validFormatsByWord.get(w.id)?.includes(type) &&
+    !isWordValidForFormat(w, type, pool, index)
+  ) {
     return null;
   }
 
@@ -844,7 +902,7 @@ export function buildFeedPostForType(
     }
 
     case 'guess_meaning': {
-      const wrongs = pickRealDistractors(w, 2, 'vi', pool, rng);
+      const wrongs = pickRealDistractors(w, 2, 'vi', pool, rng, index);
       const options = buildQuizOptions(meaning, wrongs, rng);
       if (!options) return null;
 
@@ -873,7 +931,7 @@ export function buildFeedPostForType(
       const chosen = clozes[Math.floor(rng() * clozes.length)];
       const [before, expectedWord, after] = chosen.parts;
 
-      const wrongs = pickRealDistractors(w, 2, 'word', pool, rng);
+      const wrongs = pickRealDistractors(w, 2, 'word', pool, rng, index);
       const options = buildQuizOptions(expectedWord, wrongs, rng);
       if (!options) return null;
 
@@ -946,7 +1004,7 @@ export function buildFeedPostForType(
           .filter(Boolean)
           .join(' ') || meaning;
 
-      const wrongs = pickRealDistractors(w, 2, 'vi', pool, rng);
+      const wrongs = pickRealDistractors(w, 2, 'vi', pool, rng, index);
       const quizOptions = buildQuizOptions(meaning, wrongs, rng);
 
       return {
@@ -1017,7 +1075,7 @@ export function buildFeedPostForType(
     }
 
     case 'listening': {
-      const wrongs = pickRealDistractors(w, 2, 'word', pool, rng);
+      const wrongs = pickRealDistractors(w, 2, 'word', pool, rng, index);
       const options = buildQuizOptions(term, wrongs, rng);
       if (!options) return null;
 
@@ -1145,13 +1203,20 @@ export function getFilteredFeedWords(
   filter: FeedFilter,
   navMode: FeedNavMode = 'foryou',
   deckId: string = 'all',
+  generationIndex?: FeedGenerationIndex,
 ): WordItem[] {
-  const base = wordsInDeck(deckId || 'all').filter(
-    w => isLexical(w) && Boolean(String(w.word || '').trim()),
-  );
-  const allLex = wordsInDeck('all').filter(
-    w => isLexical(w) && Boolean(String(w.word || '').trim()),
-  );
+  const allLex =
+    generationIndex?.allLexical ||
+    wordsInDeck('all').filter(
+      w => isLexical(w) && Boolean(String(w.word || '').trim()),
+    );
+  const index = generationIndex || createFeedGenerationIndex(allLex);
+  const base =
+    deckId === 'all'
+      ? allLex
+      : wordsInDeck(deckId || 'all').filter(
+          w => isLexical(w) && Boolean(String(w.word || '').trim()),
+        );
 
   let list = base;
 
@@ -1178,9 +1243,22 @@ export function getFilteredFeedWords(
     );
   }
 
-  return list.filter(
-    w => getValidFormatsForWord(w, allLex, navMode, filter).length > 0,
-  );
+  const eligible: WordItem[] = [];
+  let availableCount = 0;
+  for (const word of list) {
+    const formats = getValidFormatsForWord(
+      word,
+      allLex,
+      navMode,
+      filter,
+      index,
+    );
+    if (!formats.length) continue;
+    eligible.push(word);
+    availableCount += formats.length;
+  }
+  index.availableCount = availableCount;
+  return eligible;
 }
 
 export function countAvailableSessionPosts(
@@ -1191,14 +1269,9 @@ export function countAvailableSessionPosts(
   const allLex = wordsInDeck('all').filter(
     w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
-  const pool = getFilteredFeedWords(filter, navMode, deckId);
-
-  let total = 0;
-  for (const w of pool) {
-    total += getValidFormatsForWord(w, allLex, navMode, filter).length;
-  }
-
-  return total;
+  const index = createFeedGenerationIndex(allLex);
+  getFilteredFeedWords(filter, navMode, deckId, index);
+  return index.availableCount || 0;
 }
 
 export function computeWordWeight(
@@ -1344,7 +1417,13 @@ export function generateFeedBatch(
   const allLexical = wordsInDeck('all').filter(
     w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
-  const eligibleWords = getFilteredFeedWords(filter, navMode, deckId);
+  const generationIndex = createFeedGenerationIndex(allLexical);
+  const eligibleWords = getFilteredFeedWords(
+    filter,
+    navMode,
+    deckId,
+    generationIndex,
+  );
 
   if (!eligibleWords.length) {
     return { posts: [], exhausted: true };
@@ -1360,21 +1439,25 @@ export function generateFeedBatch(
 
   const newPosts: FeedPost[] = [];
   const tNow = now();
+  const remainingCandidates = eligibleWords
+    .map(w => ({
+      w,
+      unused: getValidFormatsForWord(
+        w,
+        allLexical,
+        navMode,
+        filter,
+        generationIndex,
+      ).filter(fmt => !FeedState.seenPairs.has(`${w.id}:${fmt}`)),
+    }))
+    .filter(candidate => candidate.unused.length > 0);
 
-  for (let i = 0; i < batchSize; i++) {
+  for (let i = 0; i < Math.min(MAX_ATTEMPTS, Math.max(0, Math.floor(batchSize))); i++) {
     if (newPosts.length > 0 || existingPosts.length > 0) {
       FeedState.advanceFuzzyOnPostGenerated();
     }
 
-    const candidates = eligibleWords
-      .map(w => {
-        const valid = getValidFormatsForWord(w, allLexical, navMode, filter);
-        const unused = valid.filter(
-          fmt => !FeedState.seenPairs.has(`${w.id}:${fmt}`),
-        );
-        return { w, unused };
-      })
-      .filter(c => c.unused.length > 0);
+    const candidates = remainingCandidates.filter(c => c.unused.length > 0);
 
     if (!candidates.length) {
       return { posts: newPosts, exhausted: true };
@@ -1420,7 +1503,9 @@ export function generateFeedBatch(
       chosen.w,
       allLexical,
       () => FeedState.nextRand(),
+      generationIndex,
     );
+    chosen.unused = chosen.unused.filter(fmt => fmt !== chosenFormat);
 
     if (!post) {
       FeedState.seenPairs.add(`${chosen.w.id}:${chosenFormat}`);
@@ -1441,10 +1526,7 @@ export function generateFeedBatch(
     FeedState.recentWordIds = recentIds.slice(-8);
   }
 
-  const hasMore = eligibleWords.some(w => {
-    const valid = getValidFormatsForWord(w, allLexical, navMode, filter);
-    return valid.some(fmt => !FeedState.seenPairs.has(`${w.id}:${fmt}`));
-  });
+  const hasMore = remainingCandidates.some(candidate => candidate.unused.length > 0);
 
   return { posts: newPosts, exhausted: !hasMore };
 }

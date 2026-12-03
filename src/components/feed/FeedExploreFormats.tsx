@@ -20,6 +20,70 @@ interface ExploreProps {
   onToggleReviewReveal: (postId: string) => void;
   onOpenWord: (wordId: string) => void;
   onOpenPopover: (anchor: PopoverAnchor) => void;
+  onLookupText: (text: string, sentence: string) => void;
+}
+
+const COMMON_CONTEXT_WORDS = new Set(
+  'about after again all also am an and are as at be been before being between both but by can could did do does doing down during each few for from further had has have having he her here hers herself him himself his how i if in into is it its itself just me more most my myself no nor not of off on once only or other our ours ourselves out over own same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your yours yourself yourselves'.split(' '),
+);
+
+function renderContextText(
+  sentence: string,
+  word: WordItem,
+  onOpenPopover: (anchor: PopoverAnchor) => void,
+  onLookupText: (text: string, sentence: string) => void,
+): React.ReactNode[] {
+  return tokenizeInlineTargets(sentence, [word]).flatMap((token, tokenIndex) => {
+    if (token.word) {
+      return [
+        <button
+          key={`target-${tokenIndex}`}
+          type="button"
+          className="inline-word font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-1 py-0.5 rounded mx-0.5 hover:underline"
+          data-popover-trigger="1"
+          onClick={event =>
+            openAnchorFromEl(
+              event.currentTarget,
+              token.word!.word,
+              token.word!,
+              onOpenPopover,
+            )
+          }
+          title={`Nghe & lặp “${token.word.word}”`}
+        >
+          {token.text}
+        </button>,
+      ];
+    }
+
+    return token.text
+      .split(/([A-Za-z]+(?:['’-][A-Za-z]+)*)/g)
+      .map((part, partIndex) => {
+        const normalized = part.toLowerCase();
+        if (
+          /^[A-Za-z]+(?:['’-][A-Za-z]+)*$/.test(part) &&
+          part.length >= 3 &&
+          !COMMON_CONTEXT_WORDS.has(normalized)
+        ) {
+          return (
+            <button
+              key={`lookup-${tokenIndex}-${partIndex}`}
+              type="button"
+              className="feed-lookup-word"
+              onClick={() => onLookupText(part, sentence)}
+              title={`Tra nghĩa AI của “${part}”`}
+            >
+              {part}
+            </button>
+          );
+        }
+        return (
+          <React.Fragment key={`text-${tokenIndex}-${partIndex}`}>
+            {part}
+          </React.Fragment>
+        );
+      });
+  });
 }
 
 function openAnchorFromEl(
@@ -55,6 +119,7 @@ export const FeedExploreFormats: React.FC<ExploreProps> = ({
   onToggleReviewReveal,
   onOpenWord,
   onOpenPopover,
+  onLookupText,
 }) => {
   const [selectedChoice, setSelectedChoice] = React.useState<string | null>(null);
   const [audioRate, setAudioRate] = React.useState<0.8 | 1.0>(1.0);
@@ -102,22 +167,7 @@ export const FeedExploreFormats: React.FC<ExploreProps> = ({
         {d.example && (
           <blockquote className="feed-quote-box">
             <p className="feed-quote-en">
-              {tokenizeInlineTargets(d.example, [word]).map((tok, idx) =>
-                tok.word ? (
-                  <button
-                    key={idx}
-                    type="button"
-                    className="inline-word"
-                    data-popover-trigger="1"
-                    onClick={e => openAnchorFromEl(e.currentTarget, tok.word!.word, tok.word!, onOpenPopover)}
-                    title={`Nghe & lặp “${tok.word.word}”`}
-                  >
-                    {tok.text}
-                  </button>
-                ) : (
-                  <React.Fragment key={idx}>{tok.text}</React.Fragment>
-                ),
-              )}
+              {renderContextText(d.example, word, onOpenPopover, onLookupText)}
             </p>
             {spoilerOpen && d.exampleVi && <p className="feed-quote-vi">{d.exampleVi}</p>}
           </blockquote>
@@ -220,21 +270,7 @@ export const FeedExploreFormats: React.FC<ExploreProps> = ({
               className="flex items-start justify-between gap-3 p-3 bg-white dark:bg-gray-900/50 rounded-xl border border-gray-200/80 dark:border-gray-800 shadow-sm"
             >
               <p className="text-base leading-relaxed flex-1">
-                {tokenizeInlineTargets(sent, [word]).map((tok, idx) =>
-                  tok.word ? (
-                    <button
-                      key={idx}
-                      type="button"
-                      className="inline-word font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-1 py-0.5 rounded mx-0.5 hover:underline"
-                      onClick={e => openAnchorFromEl(e.currentTarget, tok.word!.word, tok.word!, onOpenPopover)}
-                      title={`Nghe & lặp “${tok.word.word}”`}
-                    >
-                      {tok.text}
-                    </button>
-                  ) : (
-                    <React.Fragment key={idx}>{tok.text}</React.Fragment>
-                  ),
-                )}
+                {renderContextText(sent, word, onOpenPopover, onLookupText)}
               </p>
               <button
                 type="button"

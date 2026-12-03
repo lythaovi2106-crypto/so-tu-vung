@@ -1,69 +1,140 @@
 import React, { useState, useEffect } from 'react';
-import { S, effectiveTheme } from '../core/store';
+import { effectiveTheme } from '../core/store';
 
-/**
- * DictionaryToolbar – floating small toolbar that appears when user highlights text.
- * Shows "Tra từ" (Look up) and "Copy" buttons. Appears only outside input/textarea.
- * Calls onLookup when user clicks "Tra từ", passing the selected text.
- */
-export function DictionaryToolbar({ onLookup }: { onLookup?: (text: string) => void }) {
+function extractSelectionSentence(): string {
+  const selection = window.getSelection();
+  const node = selection?.anchorNode;
+  const block =
+    node?.parentElement?.closest(
+      'p, blockquote, li, div.feed-fmt-context, div.card, td',
+    ) || node?.parentElement;
+  return (block?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 450);
+}
+
+interface DictionaryToolbarProps {
+  onLookup?: (text: string, sentence?: string) => void;
+  showQuickLookup?: boolean;
+}
+
+export function DictionaryToolbar({
+  onLookup,
+  showQuickLookup = false,
+}: DictionaryToolbarProps) {
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState('');
+  const [selectionSentence, setSelectionSentence] = useState('');
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickText, setQuickText] = useState('');
 
   useEffect(() => {
     const handleSelection = () => {
+      const activeElement = document.activeElement;
+      if (activeElement instanceof HTMLElement && activeElement.matches('input, textarea, select')) {
+        return;
+      }
+
       const sel = window.getSelection()?.toString().trim();
       if (sel && !sel.includes('<') && !sel.includes('>')) {
         setSelection(sel);
+        setSelectionSentence(extractSelectionSentence());
         setOpen(true);
       } else {
         setOpen(false);
       }
     };
 
-    const onMouseUp = handleSelection;
-    const onKeyUp = handleSelection;
-
-    window.addEventListener('mouseup', onMouseUp);
-    window.addEventListener('keyup', onKeyUp);
+    document.addEventListener('selectionchange', handleSelection);
+    window.addEventListener('mouseup', handleSelection);
+    window.addEventListener('keyup', handleSelection);
+    window.addEventListener('touchend', handleSelection);
 
     return () => {
-      window.removeEventListener('mouseup', onMouseUp);
-      window.removeEventListener('keyup', onKeyUp);
+      document.removeEventListener('selectionchange', handleSelection);
+      window.removeEventListener('mouseup', handleSelection);
+      window.removeEventListener('keyup', handleSelection);
+      window.removeEventListener('touchend', handleSelection);
     };
   }, []);
 
-  if (!open || !selection) return null;
-
-  const toggle = () => setOpen(false);
-
-  const themeCls = effectiveTheme() === 'dark'
-    ? 'bg-gray-900 text-gray-100'
-    : 'bg-gray-100 text-gray-800';
+  const themeCls =
+    effectiveTheme() === 'dark'
+      ? 'bg-gray-900 text-gray-100'
+      : 'bg-gray-100 text-gray-800';
 
   return (
-    <div
-      className={`fixed top-4 left-4 z-50 ${themeCls} rounded p-3 shadow-md max-w-xs`}
-      onClick={toggle}
-    >
-      <span className="font-medium truncate">{selection}</span>
-      <div className="mt-2 flex gap-2">
-        <button
-          className="flex-1 py-1 px-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500"
-          onClick={() => {
-            setOpen(false);
-            onLookup?.(selection);
-          }}
-        >
-          Tra từ
-        </button>
-        <button
-          className="py-1 px-2 rounded bg-gray-200 text-gray-800 text-sm hover:bg-gray-300"
-          onClick={() => navigator.clipboard?.writeText(selection)}
-        >
-          Copy
-        </button>
-      </div>
-    </div>
+    <>
+      {open && selection && (
+        <div className={`dictionary-selection-toolbar fixed top-4 left-4 z-50 ${themeCls} rounded p-3 shadow-md max-w-xs`}>
+          <span className="font-medium truncate">{selection}</span>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              className="flex-1 py-1 px-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500"
+              onClick={() => {
+                setOpen(false);
+                onLookup?.(selection, selectionSentence);
+              }}
+            >
+              🔍 Tra nghĩa AI
+            </button>
+            <button
+              type="button"
+              className="py-1 px-2 rounded bg-gray-200 text-gray-800 text-sm hover:bg-gray-300"
+              onClick={() => {
+                void navigator.clipboard?.writeText(selection);
+                setOpen(false);
+              }}
+            >
+              Copy
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showQuickLookup && (
+        <div className="feed-dictionary-tool">
+          {quickOpen ? (
+            <form
+              className="feed-quick-lookup"
+              onSubmit={event => {
+                event.preventDefault();
+                const text = quickText.trim();
+                if (!text) return;
+                onLookup?.(text);
+                setQuickText('');
+                setQuickOpen(false);
+              }}
+            >
+              <input
+                autoFocus
+                value={quickText}
+                onChange={event => setQuickText(event.target.value)}
+                placeholder="Nhập từ cần tra…"
+                aria-label="Nhập từ cần tra bằng AI"
+              />
+              <button type="submit" disabled={!quickText.trim()}>
+                Tra nghĩa
+              </button>
+              <button
+                type="button"
+                className="feed-quick-close"
+                onClick={() => setQuickOpen(false)}
+                aria-label="Đóng tra từ nhanh"
+              >
+                ×
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="feed-dictionary-fab"
+              onClick={() => setQuickOpen(true)}
+            >
+              🔍 Tra từ AI
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 }

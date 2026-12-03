@@ -26,10 +26,14 @@ function extractSelectionSentence(): string {
 export function DictionaryDrawer({
   open,
   selectedText,
+  sentence: suppliedSentence = '',
+  sourceModule = '',
   onClose,
 }: {
   open: boolean;
   selectedText: string;
+  sentence?: string;
+  sourceModule?: string;
   onClose: () => void;
 }) {
   const [data, setData] = useState<null | DictionaryPayload>(null);
@@ -46,12 +50,12 @@ export function DictionaryDrawer({
       return;
     }
     let isMounted = true;
-    const sentence = extractSelectionSentence();
+    const sentence = suppliedSentence || extractSelectionSentence();
     setLoading(true);
     setError(null);
     setSavedId(null);
 
-    lookup({ selectedText, sentence })
+    lookup({ selectedText, sentence, paragraph: sentence, sourceModule })
       .then(res => {
         if (isMounted) {
           setData(res);
@@ -69,7 +73,7 @@ export function DictionaryDrawer({
     return () => {
       isMounted = false;
     };
-  }, [open, selectedText]);
+  }, [open, selectedText, suppliedSentence, sourceModule]);
 
   const close = () => {
     setData(null);

@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,7 +28,6 @@ import {
   persistWord,
   subscribeStore,
   toast,
-  wordsInDeck,
 } from '../core/store';
 import type {
   FeedChoiceOption,
@@ -40,7 +40,24 @@ import type {
 const BATCH_SIZE = 6;
 const FEED_DECK_KEY = 'stv_feed_active_deck';
 
-export const NewsfeedView: React.FC = () => {
+function retainPostState<T>(
+  state: Record<string, T>,
+  postIds: Set<string>,
+  collocationKeys = false,
+): Record<string, T> {
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(state)) {
+    const postId = collocationKeys ? key.slice(0, key.lastIndexOf(':')) : key;
+    if (postIds.has(postId)) next[key] = value;
+  }
+  return next;
+}
+
+interface NewsfeedViewProps {
+  onLookupText: (text: string, sentence?: string) => void;
+}
+
+export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   /* 1. Main State */
   const [navMode, setNavMode] = useState<FeedNavMode>('foryou');
   const [filter, setFilter] = useState<FeedFilter>('all');
@@ -115,6 +132,8 @@ export const NewsfeedView: React.FC = () => {
   const prevWordCountRef = useRef(totalWords);
   const loadingContextRef = useRef<Set<string>>(new Set());
   const loadingMoreRef = useRef(false);
+  const trimAnchorRef = useRef<{ postId: string; top: number } | null>(null);
+  const emptyCycleRef = useRef(false);
   const mountedRef = useRef(true);
   const activeAudioPostIdRef = useRef(activeAudioPostId);
   const choiceAnswersRef = useRef(choiceAnswers);
@@ -250,7 +269,7 @@ export const NewsfeedView: React.FC = () => {
 
   const handleSelectDeck = useCallback(
     (nextDeckId: string, announce = false) => {
-      setSelectedDeckId(nextDeckId);
+      React.startTransition(() => setSelectedDeckId(nextDeckId));
       try {
         localStorage.setItem(FEED_DECK_KEY, nextDeckId);
       } catch {
@@ -262,11 +281,7 @@ export const NewsfeedView: React.FC = () => {
           toast('Đã chuyển Bảng tin sang toàn bộ sổ từ vựng.', 'ok');
         } else {
           const found = availableDecks.find(d => d.id === nextDeckId);
-          const count =
-            found?.count ??
-            wordsInDeck(
-              nextDeckId.includes(':') ? nextDeckId : 'd:' + nextDeckId,
-            ).length;
+          const count = found?.count ?? 0;
           toast(
             `🚀 Đã đẩy toàn bộ “${found?.name || nextDeckId}” (${count} từ) lên Newsfeed!`,
             'ok',
@@ -277,14 +292,24 @@ export const NewsfeedView: React.FC = () => {
     [availableDecks],
   );
 
+  const handleNavChange = useCallback((mode: FeedNavMode) => {
+    React.startTransition(() => setNavMode(mode));
+  }, []);
+
+  const handleFilterChange = useCallback((nextFilter: FeedFilter) => {
+    React.startTransition(() => setFilter(nextFilter));
+  }, []);
+
   /* Lắng nghe sự kiện đẩy bộ từ lên Newsfeed từ các tab khác (ví dụ Decks / Grammar) */
   useEffect(() => {
     const onPushDeck = (event: Event) => {
       const custom = event as CustomEvent<{ deckId?: string }>;
       const deckId =
         custom.detail?.deckId || localStorage.getItem(FEED_DECK_KEY) || 'all';
-      setFilter('all');
-      setNavMode('foryou');
+      React.startTransition(() => {
+        setFilter('all');
+        setNavMode('foryou');
+      });
       handleSelectDeck(deckId, false);
     };
 
@@ -302,6 +327,8 @@ export const NewsfeedView: React.FC = () => {
       setPopover(null);
       loadingContextRef.current.clear();
       loadingMoreRef.current = false;
+      trimAnchorRef.current = null;
+      emptyCycleRef.current = false;
 
       FeedState.refreshSession();
       let result = generateFeedBatch(
@@ -393,32 +420,110 @@ export const NewsfeedView: React.FC = () => {
     };
   }, []);
 
-  /* 8. Load More Posts */
+  /* 8. Available Session Count */
+  const availableCount = useMemo(
+    () => countAvailableSessionPosts(filter, navMode, selectedDeckId),
+    [filter, navMode, selectedDeckId, totalWords],
+  );
+
+  /* 9. Load More Posts */
   const loadMore = useCallback(() => {
-    if (exhausted || loadingMoreRef.current) return;
+    if (loadingMoreRef.current || (exhausted && (!availableCount || emptyCycleRef.current))) {
+      return;
+    }
     loadingMoreRef.current = true;
 
-    setPosts(previous => {
-      try {
-        const result = generateFeedBatch(
-          previous,
-          filter,
-          BATCH_SIZE,
-          navMode,
-          selectedDeckId,
-        );
-        setExhausted(result.exhausted);
-        return result.posts.length ? [...previous, ...result.posts] : previous;
-      } finally {
-        loadingMoreRef.current = false;
+    let postsPending = false;
+    try {
+      if (exhausted) FeedState.refreshSession();
+      const result = generateFeedBatch(
+        posts,
+        filter,
+        BATCH_SIZE,
+        navMode,
+        selectedDeckId,
+      );
+      setExhausted(result.exhausted);
+      if (!result.posts.length) {
+        if (exhausted) emptyCycleRef.current = true;
+        return;
       }
-    });
-  }, [exhausted, filter, navMode, selectedDeckId]);
 
-  /* 9. Infinite Scroll Observer */
+      emptyCycleRef.current = false;
+      const nextPosts = [...posts, ...result.posts];
+      if (nextPosts.length > 60) {
+        const keptFirstPost = nextPosts[nextPosts.length - 50];
+        const keptPosts = nextPosts.slice(-50);
+        const keptPostIds = new Set(keptPosts.map(post => post.postId));
+        const existingCard = Array.from(
+          document.querySelectorAll<HTMLElement>('.feed-card[data-feed-post-id]'),
+        ).find(card => card.dataset.feedPostId === keptFirstPost.postId);
+        if (existingCard) {
+          trimAnchorRef.current = {
+            postId: keptFirstPost.postId,
+            top: existingCard.getBoundingClientRect().top,
+          };
+        }
+        setRevealedSpoilers(previous => retainPostState(previous, keptPostIds));
+        setContextViOpen(previous => retainPostState(previous, keptPostIds));
+        setContextLoading(previous => retainPostState(previous, keptPostIds));
+        setContextErrors(previous => retainPostState(previous, keptPostIds));
+        setExpandedCollocs(previous =>
+          retainPostState(previous, keptPostIds, true),
+        );
+        setReviewRevealed(previous => retainPostState(previous, keptPostIds));
+        choiceAnswersRef.current = retainPostState(
+          choiceAnswersRef.current,
+          keptPostIds,
+        );
+        setChoiceAnswers(previous => retainPostState(previous, keptPostIds));
+        fillInputsRef.current = retainPostState(
+          fillInputsRef.current,
+          keptPostIds,
+        );
+        setFillInputs(previous => retainPostState(previous, keptPostIds));
+        fillSubmittedRef.current = retainPostState(
+          fillSubmittedRef.current,
+          keptPostIds,
+        );
+        setFillSubmitted(previous => retainPostState(previous, keptPostIds));
+        mistakeAnswersRef.current = retainPostState(
+          mistakeAnswersRef.current,
+          keptPostIds,
+        );
+        setMistakeAnswers(previous => retainPostState(previous, keptPostIds));
+        setAudioRates(previous => retainPostState(previous, keptPostIds));
+        setAudioTargets(previous => retainPostState(previous, keptPostIds));
+        setRatingStatus(previous => retainPostState(previous, keptPostIds));
+        setRatingBusy(previous => retainPostState(previous, keptPostIds));
+        setFeedbackBanner(previous => retainPostState(previous, keptPostIds));
+        setPosts(keptPosts);
+      } else {
+        setPosts(nextPosts);
+      }
+      postsPending = true;
+    } finally {
+      if (!postsPending) loadingMoreRef.current = false;
+    }
+  }, [availableCount, exhausted, filter, navMode, posts, selectedDeckId]);
+
+  useLayoutEffect(() => {
+    loadingMoreRef.current = false;
+    const anchor = trimAnchorRef.current;
+    if (!anchor) return;
+    const card = Array.from(
+      document.querySelectorAll<HTMLElement>('.feed-card[data-feed-post-id]'),
+    ).find(element => element.dataset.feedPostId === anchor.postId);
+    if (card) {
+      window.scrollBy(0, card.getBoundingClientRect().top - anchor.top);
+    }
+    trimAnchorRef.current = null;
+  }, [posts]);
+
+  /* 10. Infinite Scroll Observer */
   useEffect(() => {
     const element = sentinelRef.current;
-    if (!element || exhausted || typeof IntersectionObserver === 'undefined') {
+    if (!element || typeof IntersectionObserver === 'undefined') {
       return;
     }
 
@@ -428,18 +533,12 @@ export const NewsfeedView: React.FC = () => {
           loadMore();
         }
       },
-      { rootMargin: '280px 0px' },
+      { rootMargin: '1200px 0px' },
     );
 
     observer.observe(element);
     return () => observer.disconnect();
   }, [loadMore, exhausted, posts.length]);
-
-  /* 10. Available Session Count */
-  const availableCount = useMemo(
-    () => countAvailableSessionPosts(filter, navMode, selectedDeckId),
-    [filter, navMode, selectedDeckId, totalWords],
-  );
 
   /* 11. Popover & Audio Handlers */
   const closePopover = useCallback(() => setPopover(null), []);
@@ -803,8 +902,8 @@ export const NewsfeedView: React.FC = () => {
         visibleCount={posts.length}
         sessionReviewed={sessionReviewed}
         repeatActive={repeatActive}
-        onNavChange={setNavMode}
-        onFilterChange={setFilter}
+        onNavChange={handleNavChange}
+        onFilterChange={handleFilterChange}
         onRefresh={handleRefresh}
         onStopAudio={handleStopAudio}
       />
@@ -874,8 +973,8 @@ export const NewsfeedView: React.FC = () => {
               type="button"
               className="btn small primary"
               onClick={() => {
-                setFilter('all');
-                setNavMode('foryou');
+                handleFilterChange('all');
+                handleNavChange('foryou');
                 resetAndGenerate('all', 'foryou', selectedDeckId);
                 toast(
                   selectedDeckId === 'all'
@@ -927,7 +1026,7 @@ export const NewsfeedView: React.FC = () => {
               <button
                 type="button"
                 className="btn"
-                onClick={() => setFilter('all')}
+                onClick={() => handleFilterChange('all')}
               >
                 Xem tất cả trạng thái
               </button>
@@ -936,7 +1035,7 @@ export const NewsfeedView: React.FC = () => {
               <button
                 type="button"
                 className="btn"
-                onClick={() => setNavMode('foryou')}
+                onClick={() => handleNavChange('foryou')}
               >
                 Sang tab Dành cho bạn
               </button>
@@ -991,33 +1090,16 @@ export const NewsfeedView: React.FC = () => {
                 onFuzzy={handleFuzzy}
                 onOpenWord={openWord}
                 onOpenPopover={openPopover}
+                onLookupText={onLookupText}
               />
             );
           })}
 
-          {exhausted ? (
-            <section className="card feed-end-card">
-              <div className="feed-end-title">
-                🎉 Bạn đã xem hết {posts.length} bài hợp lệ trong vòng này
-              </div>
-              <p className="small muted">
-                Toàn bộ trạng thái FSRS và từ đã ghim được giữ nguyên. Làm mới để trộn một vòng khám phá mới.
-              </p>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={handleRefresh}
-              >
-                ↻ Làm mới vòng mới
-              </button>
-            </section>
-          ) : (
-            <div ref={sentinelRef} className="feed-load-more">
-              <button type="button" className="btn" onClick={loadMore}>
-                Tải thêm bài trên Bảng Tin
-              </button>
-            </div>
-          )}
+          <div ref={sentinelRef} className="feed-load-more">
+            <button type="button" className="btn" onClick={loadMore}>
+              {exhausted ? '↻ Tiếp tục vòng mới' : 'Tải thêm bài trên Bảng Tin'}
+            </button>
+          </div>
         </div>
       )}
 

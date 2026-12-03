@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RepeatController, Speech } from './core/speech';
 import {
   DK,
@@ -79,9 +79,21 @@ export default function App() {
   const [route, setRoute] = useState<RouteKey>(() => parseHashRoute());
   const [renderNonce, setRenderNonce] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
-const [dictOpen, setDictOpen] = useState(false);
-const [dictSelected, setDictSelected] = useState('');
+  const [dictOpen, setDictOpen] = useState(false);
+  const [dictSelected, setDictSelected] = useState('');
+  const [dictSentence, setDictSentence] = useState('');
+  const [dictSource, setDictSource] = useState('');
   const legacyRef = useRef<HTMLDivElement | null>(null);
+
+  const handleDictionaryLookup = useCallback(
+    (text: string, sentence = '') => {
+      setDictSelected(text);
+      setDictSentence(sentence);
+      setDictSource(route === 'feed' ? 'newsfeed' : route);
+      setDictOpen(true);
+    },
+    [route],
+  );
 
   // Sync S.route immediately
   S.route = route;
@@ -369,14 +381,17 @@ const [dictSelected, setDictSelected] = useState('');
         </nav>
 
         <main tabIndex={-1}>
-      <DictionaryToolbar onLookup={(text) => { setDictSelected(text); setDictOpen(true); }} />
+          <DictionaryToolbar
+            showQuickLookup={route === 'feed'}
+            onLookup={handleDictionaryLookup}
+          />
           {route === 'home' ? (
             <div className="page-transition-enter">
               <HomeView />
             </div>
           ) : route === 'feed' ? (
             <div className="page-transition-enter">
-              <NewsfeedView />
+              <NewsfeedView onLookupText={handleDictionaryLookup} />
             </div>
           ) : (
             <div
@@ -387,9 +402,15 @@ const [dictSelected, setDictSelected] = useState('');
             />
           )}
         </main>
-      {dictOpen && (
-        <DictionaryDrawer open={dictOpen} selectedText={dictSelected} onClose={() => setDictOpen(false)} />
-      )}
+        {dictOpen && (
+          <DictionaryDrawer
+            open={dictOpen}
+            selectedText={dictSelected}
+            sentence={dictSentence}
+            sourceModule={dictSource}
+            onClose={() => setDictOpen(false)}
+          />
+        )}
 
       </div>
 

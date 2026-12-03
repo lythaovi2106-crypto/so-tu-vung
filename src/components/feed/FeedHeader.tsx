@@ -94,7 +94,9 @@ const FeedHeaderComponent: React.FC<FeedHeaderProps> = ({
               role="tab"
               aria-selected={active}
               className={`feed-nav-tab ${active ? 'active' : ''}`}
-              onClick={() => onNavChange(opt.id)}
+              onClick={() =>
+                React.startTransition(() => onNavChange(opt.id))
+              }
             >
               <span aria-hidden="true">{opt.icon}</span>
               <span>{opt.label}</span>
@@ -114,7 +116,9 @@ const FeedHeaderComponent: React.FC<FeedHeaderProps> = ({
               role="tab"
               aria-selected={active}
               className={`feed-filter-chip ${active ? 'active' : ''}`}
-              onClick={() => onFilterChange(opt.id)}
+              onClick={() =>
+                React.startTransition(() => onFilterChange(opt.id))
+              }
             >
               {opt.label}
             </button>
