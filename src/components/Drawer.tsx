@@ -1,7 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import { lookup, mergeIntoNotebook, type DictionaryPayload } from '../core/dictionaryEngine';
 import { RepeatController } from '../core/speech';
-import { effectiveTheme, findByWord, openWord } from '../core/store';
+import {
+  AI_INBOX_DECK_ID,
+  aiTargetDeckGroups,
+  DK,
+  deckById,
+  ensureAiInboxDeck,
+  effectiveTheme,
+  findByWord,
+  folderById,
+  getLastAiTargetDeck,
+  openWord,
+  render,
+  setLastAiTargetDeck,
+  S,
+} from '../core/store';
+
+interface SaveNotice {
+  message: string;
+  deckId: string;
+}
 
 function extractSelectionSentence(): string {
   try {
@@ -41,12 +60,15 @@ export function DictionaryDrawer({
   const [error, setError] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [targetDeckId, setTargetDeckId] = useState(getLastAiTargetDeck);
+  const [saveNotice, setSaveNotice] = useState<SaveNotice | null>(null);
 
   useEffect(() => {
     if (!open || !selectedText) {
       setData(null);
       setError(null);
       setSavedId(null);
+      setSaveNotice(null);
       return;
     }
     let isMounted = true;
@@ -54,6 +76,7 @@ export function DictionaryDrawer({
     setLoading(true);
     setError(null);
     setSavedId(null);
+    setSaveNotice(null);
 
     lookup({ selectedText, sentence, paragraph: sentence, sourceModule })
       .then(res => {
@@ -84,12 +107,63 @@ export function DictionaryDrawer({
   const handleSave = async () => {
     if (!data || saving) return;
     setSaving(true);
+    setError(null);
     try {
-      const saved = await mergeIntoNotebook(data);
-      if (saved?.id) setSavedId(saved.id);
+      const existing = findByWord(data.headword) || findByWord(data.lemma);
+      const existingDeck = existing ? deckById(existing.deck) : undefined;
+      const target = existingDeck ||
+        (targetDeckId === AI_INBOX_DECK_ID || !deckById(targetDeckId)
+          ? ensureAiInboxDeck()
+          : deckById(targetDeckId)!);
+      const destinationId = target.id;
+      if (!existingDeck) {
+        setTargetDeckId(destinationId);
+        setLastAiTargetDeck(destinationId);
+      }
+      const saved = await mergeIntoNotebook(data, {
+        deck: destinationId,
+        notify: false,
+      });
+      setSavedId(saved.id);
+      const savedDeck = deckById(saved.deck);
+      const folder = savedDeck ? folderById(savedDeck.folder) : undefined;
+      const location = [
+        folder ? `${folder.icon || '📁'} ${folder.name} → ` : '',
+        `${savedDeck?.icon || '📘'} ${savedDeck?.name || saved.deck}`,
+      ].join('');
+      setSaveNotice({
+        message: existing && existingDeck
+          ? `✅ Đã cập nhật “${saved.word}”; thẻ vẫn nằm ở ${location}.`
+          : existing
+            ? `✅ Đã cập nhật “${saved.word}” và chuyển vào ${location}.`
+          : `✅ Đã lưu “${saved.word}” vào ${location}.`,
+        deckId: saved.deck,
+      });
+    } catch (saveError: unknown) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : 'Không thể lưu từ vào sổ.',
+      );
     } finally {
       setSaving(false);
     }
+  };
+
+  const openSavedDeck = (deckId: string) => {
+    const deck = deckById(deckId);
+    if (!deck) return;
+    DK.open = deck.id;
+    DK.folder = deck.folder || null;
+    close();
+    if (S.route === 'decks') render();
+    else window.location.hash = 'decks';
+  };
+
+  const handleTargetChange = (deckId: string) => {
+    setTargetDeckId(deckId);
+    setLastAiTargetDeck(deckId);
+    setSaveNotice(null);
   };
 
   const themeCls =
@@ -308,42 +382,74 @@ export function DictionaryDrawer({
       </div>
 
       {/* Footer Actions */}
-      <div className="px-5 py-3 border-t border-gray-200 dark:border-gray-800 flex items-center justify-between gap-2 shrink-0">
-        {data && (data.contextualMeaning || data.viMeanings?.length > 0) ? (
-          <div className="flex items-center gap-2">
+      <div className="px-5 py-3 border-t border-gray-200 dark:border-gray-800 flex flex-col gap-2 shrink-0">
+        {saveNotice && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+            <span>{saveNotice.message}</span>
             <button
               type="button"
-              disabled={saving}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-semibold transition shadow-sm"
-              onClick={handleSave}
+              className="shrink-0 rounded-md bg-emerald-700 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-600"
+              onClick={() => openSavedDeck(saveNotice.deckId)}
             >
-              {saving ? 'Đang lưu...' : savedId ? '↻ Cập nhật thẻ' : '＋ Lưu vào sổ'}
+              Xem bộ này →
             </button>
-            {savedId && (
+          </div>
+        )}
+        {data && (data.contextualMeaning || data.viMeanings?.length > 0) ? (
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <label className="flex min-w-[190px] flex-1 items-center gap-2 text-xs font-medium">
+              <span className="shrink-0">Lưu vào:</span>
+              <select
+                className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2 py-2 text-xs text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+                value={targetDeckId}
+                onChange={event => handleTargetChange(event.target.value)}
+                aria-label="Chọn bộ từ để lưu"
+              >
+                {aiTargetDeckGroups().map(group => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.decks.map(deck => (
+                      <option key={deck.id} value={deck.id}>
+                        {deck.icon || '📘'} {deck.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                className="px-3 py-2 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg text-xs font-medium transition"
-                onClick={() => {
-                  const id = savedId;
-                  close();
-                  openWord(id);
-                }}
+                disabled={saving}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-semibold transition shadow-sm disabled:opacity-60"
+                onClick={handleSave}
               >
-                Mở thẻ ↗
+                {saving ? 'Đang lưu...' : savedId ? '↻ Cập nhật thẻ' : '＋ Lưu vào sổ'}
               </button>
-            )}
+              {savedId && (
+                <button
+                  type="button"
+                  className="px-3 py-2 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg text-xs font-medium transition"
+                  onClick={() => {
+                    const id = savedId;
+                    close();
+                    openWord(id);
+                  }}
+                >
+                  Mở thẻ ↗
+                </button>
+              )}
+            </div>
           </div>
-        ) : (
-          <span />
-        )}
-
-        <button
-          type="button"
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 text-sm font-medium transition"
-          onClick={close}
-        >
-          Đóng
-        </button>
+        ) : null}
+        <div className="flex justify-end">
+          <button
+            type="button"
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 text-sm font-medium transition"
+            onClick={close}
+          >
+            Đóng
+          </button>
+        </div>
       </div>
     </div>
   );

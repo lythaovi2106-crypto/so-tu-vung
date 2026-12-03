@@ -31,6 +31,9 @@ import {
 } from '../core/sampleData';
 import { RepeatController, Speech } from '../core/speech';
 import {
+  AI_INBOX_DECK_ID,
+  AI_INBOX_FOLDER_ID,
+  aiTargetDeckGroups,
   DK,
   GR,
   S,
@@ -51,8 +54,10 @@ import {
   defaultDeckId,
   deleteDecks,
   deleteWord,
+  ensureAiInboxDeck,
   findByWord,
   folderById,
+  getLastAiTargetDeck,
   isDue,
   makeWord,
   newLeft,
@@ -69,6 +74,7 @@ import {
   saveProfile,
   scopeOptions,
   setScope,
+  setLastAiTargetDeck,
   setStudyPreset,
   stateOf,
   toast,
@@ -108,6 +114,11 @@ import type { AIChatTurn } from '../core/ai';
 interface AiChatBubble extends AIChatTurn {
   pending?: boolean;
   error?: boolean;
+}
+
+interface AiSaveNotice {
+  message: string;
+  deckId: string;
 }
 
 function renderAiInline(rawText: string): string {
@@ -1576,8 +1587,18 @@ interface MMState {
   teachingNodeId: string | null;
   teachingBusyKey: string | null;
   teachingError: string;
+  teachingCollapsed: boolean;
   chatMessages: Map<string, AiChatBubble[]>;
   chatBusyKey: string | null;
+  aiSaveTargetDeckId: string;
+  aiSaveTerms: Map<string, string>;
+  aiSaveNotice: AiSaveNotice | null;
+  resizePointerId: number | null;
+  resizeAxis: 'x' | 'y' | null;
+  resizeStartCoord: number;
+  resizeStartSize: number;
+  resizePendingSize: number | null;
+  resizeFrame: number;
 }
 
 let MM: MMState | null = null;
@@ -1665,6 +1686,7 @@ function mmClean(n: MindMapNode): MindMapNode {
 
 export function closeMindMap(): void {
   if (!MM) return;
+  if (MM.resizeFrame) cancelAnimationFrame(MM.resizeFrame);
   if (MM.dirty && MM.opts.onSave) MM.opts.onSave(mmClean(MM.tree));
   MM.el.remove();
   MM = null;
@@ -1721,15 +1743,32 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
     teachingNodeId: null,
     teachingBusyKey: null,
     teachingError: '',
+    teachingCollapsed: false,
     chatMessages: new Map(),
     chatBusyKey: null,
+    aiSaveTargetDeckId: getLastAiTargetDeck(),
+    aiSaveTerms: new Map(),
+    aiSaveNotice: null,
+    resizePointerId: null,
+    resizeAxis: null,
+    resizeStartCoord: 0,
+    resizeStartSize: 0,
+    resizePendingSize: null,
+    resizeFrame: 0,
   };
   el.querySelector('.mm-tools')?.addEventListener('click', mmTool);
   el.querySelector('.mm-notebook')?.addEventListener('click', mmNotebookClick);
   const teachingPanel = el.querySelector('.mm-teach-drawer');
   teachingPanel?.addEventListener('click', mmTeachTool);
   teachingPanel?.addEventListener('submit', mmChatSubmit);
+  teachingPanel?.addEventListener('submit', mmAiSaveSubmit);
   teachingPanel?.addEventListener('keydown', mmChatKeydown);
+  teachingPanel?.addEventListener('change', mmAiSaveTargetChange);
+  teachingPanel?.addEventListener('input', mmAiSaveTermInput);
+  teachingPanel?.addEventListener('pointerdown', mmResizePointerDown);
+  teachingPanel?.addEventListener('pointermove', mmResizePointerMove);
+  teachingPanel?.addEventListener('pointerup', mmResizePointerEnd);
+  teachingPanel?.addEventListener('pointercancel', mmResizePointerEnd);
   mmBindPan();
   mmRender();
   mmFit();
@@ -1970,16 +2009,49 @@ function mmRenderTeaching(): void {
         content: `Mình là Gia sư AI. Hãy hỏi tiếp về “${content.title}”.`,
       }];
   const chatBusy = Boolean(MM.chatBusyKey);
+  const savedTarget = MM.aiSaveTargetDeckId === AI_INBOX_DECK_ID ||
+    deckById(MM.aiSaveTargetDeckId)
+    ? MM.aiSaveTargetDeckId
+    : AI_INBOX_DECK_ID;
+  MM.aiSaveTargetDeckId = savedTarget;
+  const savedTerm = MM.aiSaveTerms.has(key)
+    ? MM.aiSaveTerms.get(key) || ''
+    : guessAiSaveTerm(
+        [...chatMessages].reverse().find(message => message.role === 'user')?.content || '',
+        content.word && isLexical(content.word) ? content.word.word : '',
+      );
+  const aiDeckOptions = aiTargetDeckGroups()
+    .map(
+      group =>
+        `<optgroup label="${esc(group.label)}">${group.decks
+          .map(
+            deck =>
+              `<option value="${esc(deck.id)}" ${deck.id === savedTarget ? 'selected' : ''}>${esc(deck.icon || '📘')} ${esc(deck.name)}</option>`,
+          )
+          .join('')}</optgroup>`,
+    )
+    .join('');
   const quickQuestions = [
     'Giải thích bằng ví dụ đời thường',
     `Đặt 3 câu giao tiếp với “${content.word?.word || node.t}”`,
     'Có gì dễ nhầm?',
   ];
   panel.hidden = false;
+  panel.classList.toggle('is-collapsed', MM.teachingCollapsed);
   panel.innerHTML = `<div class="mm-teach-head">
       <div><span class="small muted">GIA SƯ SỔ TAY</span><h2>${esc(content.title)}</h2></div>
-      <button type="button" class="icon-btn" data-teach="close" aria-label="Đóng phần giảng">✕</button>
+      <div class="mm-teach-head-actions">
+        <button type="button" class="btn sm" data-teach="collapse" aria-expanded="${!MM.teachingCollapsed}">◧ Thu gọn</button>
+        <button type="button" class="icon-btn" data-teach="close" aria-label="Đóng phần giảng">✕</button>
+      </div>
     </div>
+    <div class="mm-teach-mini">
+      <b>✨ Gia sư AI</b>
+      <span aria-hidden="true">·</span>
+      <button type="button" class="btn sm primary" data-teach="expand" aria-expanded="false">Mở rộng</button>
+    </div>
+    <div class="mm-teach-resize mm-teach-resize-x" data-resize-axis="x" role="separator" aria-label="Kéo để đổi chiều rộng panel"></div>
+    <div class="mm-teach-resize mm-teach-resize-y" data-resize-axis="y" role="separator" aria-label="Kéo để đổi chiều cao panel"></div>
     <div class="mm-teach-content">
       ${cached ? `<section class="mm-teach-ai"><b>✨ AI giảng dễ hiểu</b><div class="mm-teach-ai-output">${renderRichAiHtml(cached)}</div></section>` : ''}
       <section class="mm-teach-block"><b>1. Hiểu bản chất trong một câu</b><p>${esc(content.summary)}</p></section>
@@ -2002,6 +2074,15 @@ function mmRenderTeaching(): void {
         <button type="submit" class="btn sm primary" ${chatBusy ? 'disabled' : ''}>Gửi / Hỏi ✨</button>
       </form>
     </section>
+    <section class="mm-chat-save">
+      <label for="mm-ai-save-target">Lưu vào:</label>
+      <select id="mm-ai-save-target" data-ai-save-target aria-label="Chọn bộ lưu từ từ Gia sư AI">${aiDeckOptions}</select>
+      <form class="mm-chat-save-form" data-ai-save-form>
+        <input type="text" data-ai-save-term value="${esc(savedTerm)}" maxlength="80" placeholder="Từ/cụm từ cần lưu…" aria-label="Từ hoặc cụm từ cần lưu">
+        <button type="submit" class="btn sm">＋ Lưu từ / cụm từ mới</button>
+      </form>
+    </section>
+    ${MM.aiSaveNotice ? `<div class="mm-chat-save-notice" role="status"><span>${esc(MM.aiSaveNotice.message)}</span><button type="button" class="btn sm" data-teach="open-saved-deck">Xem bộ này →</button></div>` : ''}
     <div class="mm-teach-actions">
       <button type="button" class="btn sm" data-teach="listen">🔊 Nghe</button>
       <button type="button" class="btn sm primary" data-teach="ai" ${available && MM.teachingBusyKey !== key ? '' : 'disabled'}>✨ AI giảng dễ hiểu</button>
@@ -2014,6 +2095,197 @@ function mmRenderTeaching(): void {
 function pathParentLabel(root: MindMapNode, id: string): string {
   const path = mmNodePath(root, id);
   return path && path.length > 1 ? path[path.length - 2].t : root.t;
+}
+
+function guessAiSaveTerm(question: string, fallback: string): string {
+  const quoted = question.match(/[“"']([^”"'\n]{1,80})[”"']/);
+  if (quoted?.[1]) return quoted[1].trim();
+  const explicit = question.match(/(?:từ|cụm từ|word|phrase)\s+([a-z][a-z' -]{0,50})/i);
+  const candidate = explicit?.[1]?.replace(/[?.!,;:]+$/, '').trim();
+  if (candidate && !/^(này|đó|kia|this|that|it)\b/i.test(candidate)) {
+    return candidate;
+  }
+  return fallback;
+}
+
+function mmAiSaveTargetChange(event: Event): void {
+  const select = (event.target as Element).closest<HTMLSelectElement>('[data-ai-save-target]');
+  if (!MM || !select) return;
+  const deckId = select.value;
+  if (deckId !== AI_INBOX_DECK_ID && !deckById(deckId)) return;
+  MM.aiSaveTargetDeckId = deckId;
+  MM.aiSaveNotice = null;
+  setLastAiTargetDeck(deckId);
+}
+
+function mmAiSaveTermInput(event: Event): void {
+  const input = (event.target as Element).closest<HTMLInputElement>('[data-ai-save-term]');
+  if (!MM || !input || !MM.teachingNodeId) return;
+  const node = mmFind(MM.tree, MM.teachingNodeId)?.node;
+  if (!node) return;
+  MM.aiSaveTerms.set(mmTeachingKey(node), input.value);
+}
+
+function mmAiSaveSubmit(event: Event): void {
+  const form = (event.target as Element).closest<HTMLFormElement>('[data-ai-save-form]');
+  if (!form) return;
+  event.preventDefault();
+  const term = form.querySelector<HTMLInputElement>('[data-ai-save-term]')?.value.trim() || '';
+  if (!term) {
+    toast('Nhập từ hoặc cụm từ cần lưu trước nhé.', 'err');
+    return;
+  }
+  if (MM?.teachingNodeId) {
+    const node = mmFind(MM.tree, MM.teachingNodeId)?.node;
+    if (node) {
+      MM.aiSaveTerms.set(mmTeachingKey(node), term);
+      mmSaveChatWord(node, term);
+    }
+  }
+}
+
+function mmSaveChatWord(node: MindMapNode, term: string): void {
+  if (!MM) return;
+  const mapState = MM;
+  const content = mmTeachingContent(node);
+  const key = mmTeachingKey(node);
+  const messages = mapState.chatMessages.get(key) || [];
+  const latestAnswer = [...messages]
+    .reverse()
+    .find(
+      message =>
+        message.role === 'assistant' &&
+        !message.pending &&
+        !message.error &&
+        message.content,
+    )
+    ?.content || '';
+  const noteText = latestAnswer || content.summary;
+  let word = findByWord(term);
+  let created = false;
+
+  if (word) {
+    const savedNote = `Gia sư AI (${content.title}):\n${noteText}`;
+    if (!word.note?.includes(savedNote)) {
+      word.note = [word.note, savedNote].filter(Boolean).join('\n\n');
+    }
+    if (!word.core) word.core = content.summary;
+    if (!word.context) word.context = content.context;
+    if (!deckById(word.deck)) {
+      const restored =
+        mapState.aiSaveTargetDeckId === AI_INBOX_DECK_ID ||
+        !deckById(mapState.aiSaveTargetDeckId)
+          ? ensureAiInboxDeck()
+          : deckById(mapState.aiSaveTargetDeckId)!;
+      word.deck = restored.id;
+      mapState.aiSaveTargetDeckId = restored.id;
+      setLastAiTargetDeck(restored.id);
+    }
+    persistWord(word);
+  } else {
+    const selectedDeck =
+      mapState.aiSaveTargetDeckId === AI_INBOX_DECK_ID
+        ? ensureAiInboxDeck()
+        : deckById(mapState.aiSaveTargetDeckId) || ensureAiInboxDeck();
+    mapState.aiSaveTargetDeckId = selectedDeck.id;
+    setLastAiTargetDeck(selectedDeck.id);
+    const sourceWord =
+      content.word &&
+      isLexical(content.word) &&
+      norm(content.word.word) === norm(term)
+        ? content.word
+        : undefined;
+    word = makeWord(
+      {
+        type: /\s/.test(term) ? 'phrase' : 'word',
+        word: term,
+        vi: sourceWord?.vi || '',
+        core: sourceWord?.core || content.summary,
+        note: `Gia sư AI (${content.title}):\n${noteText}`,
+        context: content.context,
+        example: sourceWord?.example || '',
+        example_vi: sourceWord?.example_vi || '',
+      },
+      selectedDeck.id,
+    );
+    persistWord(word);
+    created = true;
+  }
+
+  const savedDeck = deckById(word.deck);
+  const folder = savedDeck ? folderById(savedDeck.folder) : undefined;
+  const location = [
+    folder ? `${folder.icon || '📁'} ${folder.name} → ` : '',
+    `${savedDeck?.icon || '📘'} ${savedDeck?.name || word.deck}`,
+  ].join('');
+  mapState.aiSaveNotice = {
+    message: created
+      ? `✅ Đã lưu “${word.word}” vào ${location}.`
+      : `✅ Đã cập nhật “${word.word}”; thẻ đang nằm ở ${location}.`,
+    deckId: word.deck,
+  };
+  toast(mapState.aiSaveNotice.message, 'ok');
+  if (MM === mapState && mapState.teachingNodeId) mmRenderTeaching();
+}
+
+function mmResizePointerDown(event: Event): void {
+  if (!MM || MM.teachingCollapsed) return;
+  const pointer = event as PointerEvent;
+  const handle = (event.target as Element).closest<HTMLElement>('[data-resize-axis]');
+  if (!handle || !pointer.isPrimary) return;
+  const panel = MM.el.querySelector<HTMLElement>('.mm-teach-drawer');
+  if (!panel) return;
+  const axis = handle.dataset.resizeAxis;
+  if (axis !== 'x' && axis !== 'y') return;
+
+  event.preventDefault();
+  MM.resizePointerId = pointer.pointerId;
+  MM.resizeAxis = axis;
+  MM.resizeStartCoord = axis === 'x' ? pointer.clientX : pointer.clientY;
+  const rect = panel.getBoundingClientRect();
+  MM.resizeStartSize = axis === 'x' ? rect.width : rect.height;
+  MM.resizePendingSize = MM.resizeStartSize;
+  panel.classList.add('is-resizing');
+  handle.setPointerCapture(pointer.pointerId);
+}
+
+function mmResizePointerMove(event: Event): void {
+  if (!MM || MM.resizePointerId !== (event as PointerEvent).pointerId || !MM.resizeAxis) return;
+  const pointer = event as PointerEvent;
+  event.preventDefault();
+  const axis = MM.resizeAxis;
+  const coord = axis === 'x' ? pointer.clientX : pointer.clientY;
+  const delta = MM.resizeStartCoord - coord;
+  const min = axis === 'x' ? 280 : window.innerHeight * 0.28;
+  const max = axis === 'x' ? window.innerWidth * 0.75 : window.innerHeight * 0.85;
+  MM.resizePendingSize = clamp(MM.resizeStartSize + delta, min, max);
+  if (!MM.resizeFrame) {
+    MM.resizeFrame = requestAnimationFrame(() => {
+      if (!MM || !MM.resizeAxis || MM.resizePendingSize == null) return;
+      const panel = MM.el.querySelector<HTMLElement>('.mm-teach-drawer');
+      if (panel) {
+        panel.style[MM.resizeAxis === 'x' ? 'width' : 'height'] =
+          `${MM.resizePendingSize}px`;
+      }
+      MM.resizeFrame = 0;
+    });
+  }
+}
+
+function mmResizePointerEnd(event: Event): void {
+  if (!MM || MM.resizePointerId !== (event as PointerEvent).pointerId) return;
+  const mapState = MM;
+  const panel = mapState.el.querySelector<HTMLElement>('.mm-teach-drawer');
+  if (mapState.resizeFrame) cancelAnimationFrame(mapState.resizeFrame);
+  if (panel && mapState.resizeAxis && mapState.resizePendingSize != null) {
+    panel.style[mapState.resizeAxis === 'x' ? 'width' : 'height'] =
+      `${mapState.resizePendingSize}px`;
+    panel.classList.remove('is-resizing');
+  }
+  mapState.resizeFrame = 0;
+  mapState.resizePointerId = null;
+  mapState.resizeAxis = null;
+  mapState.resizePendingSize = null;
 }
 
 function mmLocalChatAnswer(content: ReturnType<typeof mmTeachingContent>): string {
@@ -2038,6 +2310,11 @@ async function mmSendNodeChat(questionText: string): Promise<void> {
 
   const content = mmTeachingContent(node);
   const key = mmTeachingKey(node);
+  if (!mapState.aiSaveTerms.has(key)) {
+    const fallbackTerm =
+      content.word && isLexical(content.word) ? content.word.word : '';
+    mapState.aiSaveTerms.set(key, guessAiSaveTerm(question, fallbackTerm));
+  }
   const history = mapState.chatMessages.get(key) || [];
   const priorTurns: AIChatTurn[] = history
     .filter(message => !message.pending)
@@ -2124,7 +2401,26 @@ async function mmTeachTool(event: Event): Promise<void> {
 
   if (action === 'close') {
     MM.teachingNodeId = null;
+    MM.teachingCollapsed = false;
     mmRenderTeaching();
+    return;
+  }
+  if (action === 'collapse' || action === 'expand') {
+    MM.teachingCollapsed = action === 'collapse';
+    mmRenderTeaching();
+    return;
+  }
+  if (action === 'open-saved-deck' && MM.aiSaveNotice) {
+    const deck = deckById(MM.aiSaveNotice.deckId);
+    if (!deck) {
+      toast('Bộ từ vừa lưu hiện không còn tồn tại.', 'err');
+      return;
+    }
+    DK.open = deck.id;
+    DK.folder = deck.folder || null;
+    closeMindMap();
+    if (S.route === 'decks') render();
+    else location.hash = 'decks';
     return;
   }
   const content = mmTeachingContent(node);

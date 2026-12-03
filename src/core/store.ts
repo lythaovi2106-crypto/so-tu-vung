@@ -666,6 +666,82 @@ export const deckById = (id: string): DeckItem | undefined => S.profile.decks.fi
 export const folderById = (id: string): FolderItem | undefined => S.profile.folders.find(f => f.id === id);
 export const deckOf = (w: Partial<WordItem>): string => w.deck || 'Chung';
 export const deckName = (id: string): string => deckById(id)?.name || id;
+export const AI_INBOX_FOLDER_ID = 'folder_ai_tutor';
+export const AI_INBOX_DECK_ID = 'deck_ai_tutor';
+export const AI_LAST_TARGET_DECK_KEY = 'stv_ai_last_target_deck';
+
+export interface AiTargetDeckGroup {
+  label: string;
+  decks: DeckItem[];
+}
+
+export function getLastAiTargetDeck(): string {
+  try {
+    const saved = localStorage.getItem(AI_LAST_TARGET_DECK_KEY);
+    return saved === AI_INBOX_DECK_ID || (saved && deckById(saved))
+      ? saved
+      : AI_INBOX_DECK_ID;
+  } catch {
+    return AI_INBOX_DECK_ID;
+  }
+}
+
+export function setLastAiTargetDeck(deckId: string): void {
+  if (deckId !== AI_INBOX_DECK_ID && !deckById(deckId)) return;
+  try {
+    localStorage.setItem(AI_LAST_TARGET_DECK_KEY, deckId);
+  } catch {
+    // Keep the in-memory selection even when storage is unavailable.
+  }
+}
+
+export function aiTargetDeckGroups(): AiTargetDeckGroup[] {
+  const savedInboxDeck = deckById(AI_INBOX_DECK_ID);
+  const inboxDeck =
+    (savedInboxDeck && {
+      ...savedInboxDeck,
+      name: 'Sổ tay Gia sư AI',
+      icon: '✨',
+      folder: AI_INBOX_FOLDER_ID,
+    }) ||
+    ({
+      id: AI_INBOX_DECK_ID,
+      name: 'Sổ tay Gia sư AI',
+      folder: AI_INBOX_FOLDER_ID,
+      icon: '✨',
+      desc: '',
+      created: 0,
+    } satisfies DeckItem);
+  const groups: AiTargetDeckGroup[] = [
+    {
+      label: '🤖 Từ vựng hỏi AI',
+      decks: [inboxDeck],
+    },
+  ];
+  const inboxExtras = S.profile.decks.filter(
+    deck => deck.folder === AI_INBOX_FOLDER_ID && deck.id !== AI_INBOX_DECK_ID,
+  );
+  if (inboxExtras.length) groups[0].decks.push(...inboxExtras);
+
+  const remaining = S.profile.decks.filter(
+    deck => deck.id !== AI_INBOX_DECK_ID && deck.folder !== AI_INBOX_FOLDER_ID,
+  );
+  const loose = remaining.filter(
+    deck => !deck.folder || !folderById(deck.folder),
+  );
+  if (loose.length) groups.push({ label: 'Bộ lẻ', decks: loose });
+  for (const folder of S.profile.folders) {
+    if (folder.id === AI_INBOX_FOLDER_ID) continue;
+    const decks = remaining.filter(deck => deck.folder === folder.id);
+    if (decks.length) {
+      groups.push({
+        label: `${folder.icon || '📁'} ${folder.name}`,
+        decks,
+      });
+    }
+  }
+  return groups;
+}
 
 export function defaultDeckId(): string {
   const sc = S.profile.settings.scope || 'all';
@@ -709,6 +785,51 @@ export function createFolder(o: { name: string; icon?: string; color?: string })
   S.profile.folders.push(f);
   saveProfile();
   return f;
+}
+
+export function ensureAiInboxDeck(): DeckItem {
+  const profile = S.profile;
+  profile.deletedDeckIds = uniqueIds(profile.deletedDeckIds).filter(
+    id => id !== AI_INBOX_DECK_ID,
+  );
+  profile.folderTombs = profile.folderTombs || {};
+  delete profile.folderTombs[AI_INBOX_FOLDER_ID];
+
+  const folder =
+    profile.folders.find(item => item.id === AI_INBOX_FOLDER_ID) ||
+    ({
+      id: AI_INBOX_FOLDER_ID,
+      name: 'Từ vựng hỏi AI',
+      icon: '🤖',
+      created: now(),
+    } satisfies FolderItem);
+  folder.name = 'Từ vựng hỏi AI';
+  folder.icon = '🤖';
+  profile.folders = [
+    folder,
+    ...profile.folders.filter(item => item.id !== AI_INBOX_FOLDER_ID),
+  ];
+
+  const deck =
+    profile.decks.find(item => item.id === AI_INBOX_DECK_ID) ||
+    ({
+      id: AI_INBOX_DECK_ID,
+      name: 'Sổ tay Gia sư AI',
+      folder: AI_INBOX_FOLDER_ID,
+      icon: '✨',
+      desc: 'Từ và cụm từ đã lưu từ Gia sư AI.',
+      created: now(),
+    } satisfies DeckItem);
+  deck.name = 'Sổ tay Gia sư AI';
+  deck.folder = AI_INBOX_FOLDER_ID;
+  deck.icon = '✨';
+  profile.decks = [
+    ...profile.decks.filter(item => item.id !== AI_INBOX_DECK_ID),
+    deck,
+  ];
+
+  saveProfile();
+  return deck;
 }
 
 export function deleteFolderTree(folderId: string): Set<string> {

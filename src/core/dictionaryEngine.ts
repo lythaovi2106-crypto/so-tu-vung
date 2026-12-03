@@ -1475,6 +1475,7 @@ export async function mergeIntoNotebook(
     mysentence?: string;
     pinned?: boolean;
     sourceModule?: string;
+    notify?: boolean;
   },
 ): Promise<WordItem> {
   const text = cleanSelectedText(entry.headword || entry.lemma);
@@ -1587,10 +1588,12 @@ export async function mergeIntoNotebook(
 
     persistWord(merged);
 
-    toast(
-      `Đã cập nhật dữ liệu từ “${existing.word}”. Tiến độ ôn tập được giữ nguyên.`,
-      'ok',
-    );
+    if (opts?.notify !== false) {
+      toast(
+        `Đã cập nhật dữ liệu từ “${existing.word}”. Tiến độ ôn tập được giữ nguyên.`,
+        'ok',
+      );
+    }
 
     return merged;
   }
@@ -1598,10 +1601,12 @@ export async function mergeIntoNotebook(
   // New card: create a fresh FSRS schedule.
   persistWord(newWord);
 
-  toast(
-    `Đã lưu “${text}” vào Sổ từ vựng!`,
-    'ok',
-  );
+  if (opts?.notify !== false) {
+    toast(
+      `Đã lưu “${text}” vào Sổ từ vựng!`,
+      'ok',
+    );
+  }
 
   return newWord;
 }
