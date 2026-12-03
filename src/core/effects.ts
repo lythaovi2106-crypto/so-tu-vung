@@ -37,7 +37,7 @@ export function burstConfetti(x: number, y: number): void {
   window.setTimeout(() => {
     root.querySelectorAll('.stv-confetti-piece').forEach(node => node.remove());
     if (!root.childElementCount) root.remove();
-  }, 850);
+  }, 800);
 }
 
 export function floatXp(x: number, y: number, text = '+10 XP'): void {
