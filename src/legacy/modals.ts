@@ -3,6 +3,7 @@ import {
   aiGenerate,
   aiGrammarTopic,
   aiGroupDeck,
+  aiMindMapTutor,
   aiHint,
   aiImage,
   aiMemory,
@@ -477,7 +478,7 @@ export function openWord(id: string): void {
         openDeckMap(deckById(deckOf(w))!);
       } else {
         closeModal();
-        openMindMap(wordMap(w), { title: w.word, sub: 'Sơ đồ của thẻ: nghĩa, collocation, họ từ, cách dùng…' });
+        openMindMap({ ...wordMap(w), ref: w.id }, { title: w.word, sub: 'Sơ đồ của thẻ: nghĩa, collocation, họ từ, cách dùng…' });
       }
     }
     if (a === 'img') openImagePicker(w);
@@ -1422,6 +1423,7 @@ interface MMState {
   v: { x: number; y: number; k: number };
   dirty: boolean;
   hideDepth: number;
+  tutorContext: { node: MindMapNode; parent: MindMapNode | null; word?: WordItem } | null;
 }
 
 let MM: MMState | null = null;
@@ -1454,9 +1456,10 @@ function mmWrap(text: string, maxW: number, font: string): string[] {
   return lines;
 }
 
-function mmIds(n: MindMapNode): MindMapNode {
+function mmIds(n: MindMapNode, depth = 0): MindMapNode {
   if (!n.id) n.id = rid('n');
-  (n.c || []).forEach(mmIds);
+  if (depth >= 2 && (n.c || []).length && n.collapsed === undefined) n.collapsed = true;
+  (n.c || []).forEach(child => mmIds(child, depth + 1));
   return n;
 }
 
@@ -1488,6 +1491,7 @@ function mmClean(n: MindMapNode): MindMapNode {
 export function closeMindMap(): void {
   if (!MM) return;
   if (MM.dirty && MM.opts.onSave) MM.opts.onSave(mmClean(MM.tree));
+  Speech.cancel();
   MM.el.remove();
   MM = null;
 }
@@ -1519,7 +1523,8 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
       </div></div>
     <div class="mm-edit" hidden></div>
     <div class="mm-hint small"></div>
-    <svg class="mm-svg" xmlns="http://www.w3.org/2000/svg"><g class="mm-world"></g></svg>`;
+    <svg class="mm-svg" xmlns="http://www.w3.org/2000/svg"><g class="mm-world"></g></svg>
+    <aside class="mm-tutor" aria-label="AI Gia sư" aria-live="polite"></aside>`;
   document.body.appendChild(el);
   MM = {
     tree: mmIds(clone(tree)),
@@ -1534,7 +1539,50 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
     v: { x: 0, y: 0, k: 1 },
     dirty: false,
     hideDepth: 1,
+    tutorContext: null,
   };
+  const tutorPanel = el.querySelector<HTMLElement>('.mm-tutor');
+  tutorPanel?.addEventListener('click', async event => {
+    const target = (event.target as Element).closest<HTMLElement>('[data-tutor-action]');
+    if (!target || !MM) return;
+    const action = target.dataset.tutorAction;
+    if (action === 'close') {
+      tutorPanel.classList.remove('open');
+      MM.tutorContext = null;
+      return;
+    }
+    const context = MM.tutorContext;
+    if (!context) return;
+    if (action === 'speak') {
+      void Speech.speak(context.word?.word || context.node.t, 0.9);
+      return;
+    }
+    if (action !== 'essence' && action !== 'contrast' && action !== 'dialogue') return;
+    const output = tutorPanel.querySelector<HTMLElement>('[data-tutor-output]');
+    if (!output) return;
+    const buttons = Array.from(tutorPanel.querySelectorAll<HTMLButtonElement>('[data-tutor-action="essence"], [data-tutor-action="contrast"], [data-tutor-action="dialogue"]'));
+    buttons.forEach(button => { button.disabled = true; });
+    output.textContent = 'Gia sư đang chuẩn bị bài giảng…';
+    try {
+      const word = context.word;
+      const result = await aiMindMapTutor({
+        mode: action,
+        title: word?.word || context.node.t,
+        meaning: word?.vi || '',
+        pos: word?.pos || '',
+        definition: word?.core || word?.explain || word?.def_en || context.node.t,
+        parent: context.parent?.t || '',
+        examples: [word?.example || '', ...(word?.examples || []).map(example => example.en)],
+      });
+      if (!MM || !tutorPanel.isConnected || MM.tutorContext?.node.id !== context.node.id) return;
+      output.textContent = result;
+      tutorPanel.dataset.speakText = result;
+    } catch (error) {
+      if (output.isConnected) output.textContent = error instanceof Error ? error.message : 'Chưa gọi được AI. Kiểm tra cấu hình AI rồi thử lại.';
+    } finally {
+      if (tutorPanel.isConnected) buttons.forEach(button => { button.disabled = false; });
+    }
+  });
   el.querySelector('.mm-tools')?.addEventListener('click', mmTool);
   mmBindPan();
   mmRender();
@@ -1806,11 +1854,36 @@ function mmNodeClick(id: string): void {
     }
     return;
   }
-  if (n.ref && S.words.get(n.ref)) openWord(n.ref);
-  else if (n.c && n.c.length && (n._d || 0) > 0) {
+  if (n.c && n.c.length && (n._d || 0) > 0) {
     n.collapsed = !n.collapsed;
     mmRender();
   }
+  mmOpenTutor(n, f.parent);
+}
+
+function mmOpenTutor(node: MindMapNode, parent: MindMapNode | null): void {
+  if (!MM) return;
+  const panel = MM.el.querySelector<HTMLElement>('.mm-tutor');
+  if (!panel) return;
+  const word = node.ref ? S.words.get(node.ref) : undefined;
+  MM.tutorContext = { node, parent, word: word || undefined };
+  const title = word?.word || node.t;
+  const summary = word
+    ? [word.vi, word.pos, word.cefr ? `CEFR ${word.cefr}` : '', word.def_en].filter(Boolean).join(' · ')
+    : [parent?.t ? `Nhánh: ${parent.t}` : '', node.t].filter(Boolean).join(' · ');
+  panel.innerHTML = `<div class="mm-tutor-head">
+      <div><span class="mm-tutor-kicker">✨ AI GIA SƯ</span><h3>${esc(title)}</h3><p>${esc(summary || 'Chọn một chế độ để bắt đầu học.')}</p></div>
+      <button type="button" class="icon-btn" data-tutor-action="close" aria-label="Đóng gia sư">✕</button>
+    </div>
+    <div class="mm-tutor-actions">
+      <button type="button" class="btn sm" data-tutor-action="essence">🎓 Giảng bản chất dễ hiểu</button>
+      <button type="button" class="btn sm" data-tutor-action="contrast">⚖️ Phân biệt từ dễ nhầm</button>
+      <button type="button" class="btn sm" data-tutor-action="dialogue">💬 Hội thoại & luyện nhanh</button>
+      <button type="button" class="btn sm ghost" data-tutor-action="speak">🔊 Nghe phát âm</button>
+    </div>
+    <div class="mm-tutor-output" data-tutor-output>Chọn một cách giảng. Gia sư sẽ giải thích ngay bằng cấu hình AI em đã cài.</div>`;
+  panel.dataset.speakText = word?.word || node.t;
+  panel.classList.add('open');
 }
 
 function mmTool(e: Event): void {
