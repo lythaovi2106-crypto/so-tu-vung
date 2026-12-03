@@ -29,7 +29,7 @@ interface FeedHeaderProps {
   onStopAudio: () => void;
 }
 
-export const FeedHeader: React.FC<FeedHeaderProps> = ({
+const FeedHeaderComponent: React.FC<FeedHeaderProps> = ({
   navMode,
   filter,
   availableCount,
@@ -124,3 +124,5 @@ export const FeedHeader: React.FC<FeedHeaderProps> = ({
     </header>
   );
 };
+
+export const FeedHeader = React.memo(FeedHeaderComponent);

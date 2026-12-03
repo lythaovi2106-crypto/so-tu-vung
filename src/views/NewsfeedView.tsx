@@ -114,6 +114,16 @@ export const NewsfeedView: React.FC = () => {
   const loadingContextRef = useRef<Set<string>>(new Set());
   const loadingMoreRef = useRef(false);
   const mountedRef = useRef(true);
+  const activeAudioPostIdRef = useRef(activeAudioPostId);
+  const choiceAnswersRef = useRef(choiceAnswers);
+  const fillInputsRef = useRef(fillInputs);
+  const fillSubmittedRef = useRef(fillSubmitted);
+  const mistakeAnswersRef = useRef(mistakeAnswers);
+  activeAudioPostIdRef.current = activeAudioPostId;
+  choiceAnswersRef.current = choiceAnswers;
+  fillInputsRef.current = fillInputs;
+  fillSubmittedRef.current = fillSubmitted;
+  mistakeAnswersRef.current = mistakeAnswers;
 
   /* 3.1 Danh sách tất cả các thư mục & bộ từ hiện có trong sổ */
   const availableDecks = useMemo(() => {
@@ -225,6 +235,7 @@ export const NewsfeedView: React.FC = () => {
   const resetAndGenerate = useCallback(
     (nextFilter: FeedFilter, nextNav: FeedNavMode, nextDeckId: string) => {
       RepeatController.stop();
+      activeAudioPostIdRef.current = null;
       setActiveAudioPostId(null);
       setPopover(null);
       autoGenAttemptedRef.current.clear();
@@ -258,9 +269,13 @@ export const NewsfeedView: React.FC = () => {
       setContextErrors({});
       setExpandedCollocs({});
       setReviewRevealed({});
+      choiceAnswersRef.current = {};
       setChoiceAnswers({});
+      fillInputsRef.current = {};
       setFillInputs({});
+      fillSubmittedRef.current = {};
       setFillSubmitted({});
+      mistakeAnswersRef.current = {};
       setMistakeAnswers({});
       setRatingStatus({});
       setRatingBusy({});
@@ -307,6 +322,7 @@ export const NewsfeedView: React.FC = () => {
     const unsubscribeRepeat = RepeatController.subscribe(state => {
       setRepeatActive(state.active);
       if (!state.active) {
+        activeAudioPostIdRef.current = null;
         setActiveAudioPostId(null);
       }
     });
@@ -370,12 +386,14 @@ export const NewsfeedView: React.FC = () => {
   const closePopover = useCallback(() => setPopover(null), []);
 
   const openPopover = useCallback((anchor: PopoverAnchor) => {
+    activeAudioPostIdRef.current = null;
     setActiveAudioPostId(null);
     setPopover(anchor);
   }, []);
 
   const handleStopAudio = useCallback(() => {
     RepeatController.stop();
+    activeAudioPostIdRef.current = null;
     setActiveAudioPostId(null);
   }, []);
 
@@ -390,19 +408,21 @@ export const NewsfeedView: React.FC = () => {
       const current = RepeatController.getState();
       if (
         current.active &&
-        activeAudioPostId === post.postId &&
+        activeAudioPostIdRef.current === post.postId &&
         current.text === text
       ) {
         RepeatController.stop();
+        activeAudioPostIdRef.current = null;
         setActiveAudioPostId(null);
         return;
       }
 
       setPopover(null);
+      activeAudioPostIdRef.current = post.postId;
       setActiveAudioPostId(post.postId);
       RepeatController.speakOnce(text, rate, post.wordId);
     },
-    [activeAudioPostId],
+    [],
   );
 
   const handleToggleRate = useCallback((postId: string) => {
@@ -474,48 +494,52 @@ export const NewsfeedView: React.FC = () => {
   /* 13. Quiz & Exercise Handlers */
   const handleSelectChoice = useCallback(
     (postId: string, option: FeedChoiceOption) => {
-      if (choiceAnswers[postId]) return;
+      if (choiceAnswersRef.current[postId]) return;
       Sfx.play(option.isCorrect ? 'ok' : 'bad');
       FeedState.incrementSessionReviewed();
-      setChoiceAnswers(previous =>
-        previous[postId] ? previous : { ...previous, [postId]: option.label },
-      );
+      choiceAnswersRef.current = {
+        ...choiceAnswersRef.current,
+        [postId]: option.label,
+      };
+      setChoiceAnswers(choiceAnswersRef.current);
     },
-    [choiceAnswers],
+    [],
   );
 
   const handleFillInputChange = useCallback((postId: string, value: string) => {
-    setFillInputs(previous => ({ ...previous, [postId]: value }));
+    fillInputsRef.current = { ...fillInputsRef.current, [postId]: value };
+    setFillInputs(fillInputsRef.current);
   }, []);
 
   const handleFillSubmit = useCallback(
     (post: FeedPost) => {
-      const value = (fillInputs[post.postId] || '').trim();
-      if (!value || fillSubmitted[post.postId]) return;
+      const value = (fillInputsRef.current[post.postId] || '').trim();
+      if (!value || fillSubmittedRef.current[post.postId]) return;
 
       const isCorrect = checkFillBlankAnswer(post, value);
       Sfx.play(isCorrect ? 'ok' : 'bad');
       FeedState.incrementSessionReviewed();
-      setFillSubmitted(previous => ({
-        ...previous,
+      fillSubmittedRef.current = {
+        ...fillSubmittedRef.current,
         [post.postId]: { value, isCorrect },
-      }));
+      };
+      setFillSubmitted(fillSubmittedRef.current);
     },
-    [fillInputs, fillSubmitted],
+    [],
   );
 
   const handleSelectMistake = useCallback(
     (postId: string, index: number, isCorrect: boolean) => {
-      if (typeof mistakeAnswers[postId] === 'number') return;
+      if (typeof mistakeAnswersRef.current[postId] === 'number') return;
       Sfx.play(isCorrect ? 'ok' : 'bad');
       FeedState.incrementSessionReviewed();
-      setMistakeAnswers(previous =>
-        typeof previous[postId] === 'number'
-          ? previous
-          : { ...previous, [postId]: index },
-      );
+      mistakeAnswersRef.current = {
+        ...mistakeAnswersRef.current,
+        [postId]: index,
+      };
+      setMistakeAnswers(mistakeAnswersRef.current);
     },
-    [mistakeAnswers],
+    [],
   );
 
   /* 14. AI Context Generation & Persistence */
@@ -658,10 +682,10 @@ export const NewsfeedView: React.FC = () => {
       const rows = post.collocation?.rows || [];
       if (!rows.length) return;
 
-      const allOpen = rows.every((_, index) =>
-        Boolean(expandedCollocs[`${post.postId}:${index}`]),
-      );
       setExpandedCollocs(previous => {
+        const allOpen = rows.every((_, index) =>
+          Boolean(previous[`${post.postId}:${index}`]),
+        );
         const next = { ...previous };
         rows.forEach((_, index) => {
           next[`${post.postId}:${index}`] = !allOpen;
@@ -669,7 +693,7 @@ export const NewsfeedView: React.FC = () => {
         return next;
       });
     },
-    [expandedCollocs],
+    [],
   );
 
   const handleToggleReviewReveal = useCallback((postId: string) => {

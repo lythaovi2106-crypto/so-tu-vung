@@ -1,6 +1,46 @@
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* ==================== MOBILE & TOUCH PERFORMANCE ==================== */
+button, a, select, input, [role="button"], [data-act], [data-gact], .dcard, .chip, .icon-btn {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:active:not(:disabled), a:active, [role="button"]:active, [data-act]:active, [data-gact]:active, .dcard:active, .chip:active, .icon-btn:active {
+  transform: scale(0.97);
+  opacity: 0.85;
+  transition: transform 0.04s ease, opacity 0.04s ease;
+}
+
+@media (pointer: coarse) {
+  .icon-btn, button.icon-btn {
+    min-width: 38px;
+    min-height: 38px;
+  }
+  .chip, .feed-filter-chip, .feed-nav-tab {
+    min-height: 38px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+}
+
+/* GPU & Scroll Optimization */
+.feed-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
+.deck-grid .dcard {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
+.side, .feed-filters-row, .heat, .chart-wrap, .modal-back, .modal, .mm-overlay, .canvas-wrap, .feed-stream, .deck-grid {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
 :root {
   --bg: #f5f5f7;
   --surface: #ffffff;
@@ -302,7 +342,6 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   top: 0;
   z-index: 20;
   background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(12px);
   padding: 10px 0 12px;
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -1823,7 +1862,7 @@ details.card > summary::-webkit-details-marker { display: none; }
 .mm-tools { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .mm-edit { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--accent); }
 .mm-hint { padding: 6px 14px; color: var(--muted); background: var(--surface); }
-.mm-svg { flex: 1; width: 100%; touch-action: none; cursor: grab; display: block; }
+.mm-svg { flex: 1; width: 100%; touch-action: none; cursor: grab; display: block; overscroll-behavior: contain; }
 .mm-svg:active { cursor: grabbing; }
 .mm-node { cursor: pointer; }
 .mm-node:hover rect { filter: brightness(1.12); }

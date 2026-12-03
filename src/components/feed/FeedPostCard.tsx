@@ -53,7 +53,7 @@ const EXPLORE_TYPES = new Set<FeedPost['type']>([
   'smart_review',
 ]);
 
-export const FeedPostCard: React.FC<FeedPostCardProps> = ({
+const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
   post,
   word,
   spoilerOpen,
@@ -202,3 +202,23 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
     </article>
   );
 };
+
+export const FeedPostCard = React.memo(FeedPostCardComponent, (previous, next) => {
+  const rows = previous.post.collocation?.rows || [];
+  const collocationsUnchanged =
+    rows.length === (next.post.collocation?.rows || []).length &&
+    rows.every(
+      (_, index) =>
+        previous.expandedCollocs[`${previous.post.postId}:${index}`] ===
+        next.expandedCollocs[`${next.post.postId}:${index}`],
+    );
+  if (!collocationsUnchanged) return false;
+
+  const { expandedCollocs: _previousCollocs, ...previousProps } = previous;
+  const { expandedCollocs: _nextCollocs, ...nextProps } = next;
+  const keys = Object.keys(previousProps) as (keyof typeof previousProps)[];
+  return (
+    keys.length === Object.keys(nextProps).length &&
+    keys.every(key => Object.is(previousProps[key], nextProps[key]))
+  );
+});

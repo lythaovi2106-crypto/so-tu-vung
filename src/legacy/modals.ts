@@ -1423,6 +1423,7 @@ interface MMState {
 }
 
 let MM: MMState | null = null;
+let mmViewFrame = 0;
 let _mmctx: CanvasRenderingContext2D | null = null;
 
 function mmTextW(t: string, font: string): number {
@@ -1662,7 +1663,14 @@ function mmRender(): void {
 }
 
 function mmApplyView(): void {
-  if (MM) MM.world.setAttribute('transform', `translate(${MM.v.x} ${MM.v.y}) scale(${MM.v.k})`);
+  if (!MM || mmViewFrame) return;
+  mmViewFrame = requestAnimationFrame(() => {
+    mmViewFrame = 0;
+    if (!MM) return;
+    MM.world.style.transformOrigin = '0 0';
+    MM.world.style.transformBox = 'view-box';
+    MM.world.style.transform = `translate3d(${MM.v.x}px, ${MM.v.y}px, 0) scale(${MM.v.k})`;
+  });
 }
 
 function mmFit(): void {
@@ -1711,6 +1719,7 @@ function mmBindPan(): void {
     { passive: false },
   );
   svg.addEventListener('pointerdown', e => {
+    e.preventDefault();
     svg.setPointerCapture(e.pointerId);
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     moved = false;
@@ -1722,6 +1731,7 @@ function mmBindPan(): void {
   });
   svg.addEventListener('pointermove', e => {
     if (!pts.has(e.pointerId) || !start || !MM) return;
+    e.preventDefault();
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 2 && pinch) {
       const [a, b] = [...pts.values()];
