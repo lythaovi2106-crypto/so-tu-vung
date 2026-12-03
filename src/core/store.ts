@@ -1642,7 +1642,7 @@ export function hkProgress(n: number, cards = hkCards()): number {
   const ds = hkDay(n);
   const ext = ['b', '8', '9'].reduce((a, k) => a + (((ds.ext || {})[k] || 0) >= HK_PASS ? 1 : 0), 0) / 3;
   const parts = [Math.min(1, hkLearnPct(n, cards) / 80), (ds.prac || 0) >= HK_PASS ? 1 : 0, (ds.check || 0) >= HK_PASS ? 1 : 0, ext, hkPassed(n) ? 1 : 0];
-  return Math.round((parts.reduce((a, b) => a + b, 0) / parts.length) * 100);
+  return Math.round((parts.reduce((a, b) => a + b) / parts.length) * 100);
 }
 
 export function hkCurrentDay(): number {

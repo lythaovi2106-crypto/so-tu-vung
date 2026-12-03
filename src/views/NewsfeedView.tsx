@@ -27,6 +27,7 @@ import {
   persistWord,
   toast,
   useStoreTick,
+  wordsInDeck,
 } from '../core/store';
 import type {
   FeedChoiceOption,
@@ -37,6 +38,7 @@ import type {
 } from '../core/types';
 
 const BATCH_SIZE = 6;
+const FEED_DECK_KEY = 'stv_feed_active_deck';
 
 export const NewsfeedView: React.FC = () => {
   useStoreTick();
@@ -44,6 +46,13 @@ export const NewsfeedView: React.FC = () => {
   /* 1. Main State */
   const [navMode, setNavMode] = useState<FeedNavMode>('foryou');
   const [filter, setFilter] = useState<FeedFilter>('all');
+  const [selectedDeckId, setSelectedDeckId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(FEED_DECK_KEY) || 'all';
+    } catch {
+      return 'all';
+    }
+  });
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [exhausted, setExhausted] = useState(false);
   const [sessionReviewed, setSessionReviewed] = useState(
@@ -106,9 +115,115 @@ export const NewsfeedView: React.FC = () => {
   const loadingMoreRef = useRef(false);
   const mountedRef = useRef(true);
 
+  /* 3.1 Danh sách tất cả các thư mục & bộ từ hiện có trong sổ */
+  const availableDecks = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of S.words.values()) {
+      const dId = w.deck || 'Chung';
+      counts.set(dId, (counts.get(dId) || 0) + 1);
+    }
+
+    const list: { id: string; name: string; count: number }[] = [];
+
+    if (selectedDeckId && selectedDeckId.startsWith('m:')) {
+      const ids = selectedDeckId.slice(2).split(',').filter(Boolean);
+      const multiCount = wordsInDeck(selectedDeckId).length;
+      list.push({
+        id: selectedDeckId,
+        name: `📦 ${ids.length} bộ đã chọn`,
+        count: multiCount,
+      });
+    }
+
+    for (const f of S.profile.folders || []) {
+      const folderScope = 'f:' + f.id;
+      const folderCount = wordsInDeck(folderScope).length;
+      if (folderCount > 0 || selectedDeckId === folderScope) {
+        list.push({
+          id: folderScope,
+          name: `${f.icon || '📁'} Folder: ${f.name}`,
+          count: folderCount,
+        });
+      }
+    }
+
+    for (const d of S.profile.decks || []) {
+      const count = counts.get(d.id) || 0;
+      if (count > 0 || d.id === selectedDeckId) {
+        list.push({
+          id: d.id,
+          name: `${d.icon || '📘'} ${d.name}`,
+          count,
+        });
+      }
+      counts.delete(d.id);
+    }
+
+    for (const [id, count] of counts.entries()) {
+      list.push({
+        id,
+        name: id,
+        count,
+      });
+    }
+
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    S.words.size,
+    S.profile.decks.length,
+    S.profile.folders.length,
+    selectedDeckId,
+  ]);
+
+  const handleSelectDeck = useCallback(
+    (nextDeckId: string, announce = false) => {
+      setSelectedDeckId(nextDeckId);
+      try {
+        localStorage.setItem(FEED_DECK_KEY, nextDeckId);
+      } catch {
+        // Ignore storage errors.
+      }
+
+      if (announce) {
+        if (nextDeckId === 'all') {
+          toast('Đã chuyển Bảng tin sang toàn bộ sổ từ vựng.', 'ok');
+        } else {
+          const found = availableDecks.find(d => d.id === nextDeckId);
+          const count =
+            found?.count ??
+            wordsInDeck(
+              nextDeckId.includes(':') ? nextDeckId : 'd:' + nextDeckId,
+            ).length;
+          toast(
+            `🚀 Đã đẩy toàn bộ “${found?.name || nextDeckId}” (${count} từ) lên Newsfeed!`,
+            'ok',
+          );
+        }
+      }
+    },
+    [availableDecks],
+  );
+
+  /* Lắng nghe sự kiện đẩy bộ từ lên Newsfeed từ các tab khác (ví dụ Decks / Grammar) */
+  useEffect(() => {
+    const onPushDeck = (event: Event) => {
+      const custom = event as CustomEvent<{ deckId?: string }>;
+      const deckId =
+        custom.detail?.deckId || localStorage.getItem(FEED_DECK_KEY) || 'all';
+      setFilter('all');
+      setNavMode('foryou');
+      handleSelectDeck(deckId, false);
+    };
+
+    window.addEventListener('stv:push-deck-to-feed', onPushDeck);
+    return () =>
+      window.removeEventListener('stv:push-deck-to-feed', onPushDeck);
+  }, [handleSelectDeck]);
+
   /* 4. Reset Feed */
   const resetAndGenerate = useCallback(
-    (nextFilter: FeedFilter, nextNav: FeedNavMode) => {
+    (nextFilter: FeedFilter, nextNav: FeedNavMode, nextDeckId: string) => {
       RepeatController.stop();
       setActiveAudioPostId(null);
       setPopover(null);
@@ -117,7 +232,23 @@ export const NewsfeedView: React.FC = () => {
       loadingMoreRef.current = false;
 
       FeedState.refreshSession();
-      const result = generateFeedBatch([], nextFilter, BATCH_SIZE, nextNav);
+      let result = generateFeedBatch(
+        [],
+        nextFilter,
+        BATCH_SIZE,
+        nextNav,
+        nextDeckId,
+      );
+
+      if (
+        !result.posts.length &&
+        S.words.size > 0 &&
+        (nextFilter !== 'all' || nextNav !== 'foryou')
+      ) {
+        result = generateFeedBatch([], 'all', BATCH_SIZE, 'foryou', nextDeckId);
+        setFilter('all');
+        setNavMode('foryou');
+      }
 
       setPosts(result.posts);
       setExhausted(result.exhausted);
@@ -148,8 +279,8 @@ export const NewsfeedView: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    resetAndGenerate(filter, navMode);
-  }, [filter, navMode, resetAndGenerate]);
+    resetAndGenerate(filter, navMode, selectedDeckId);
+  }, [filter, navMode, selectedDeckId, resetAndGenerate]);
 
   /* 6. React to Vocabulary Store Changes */
   const totalWords = S.words.size;
@@ -158,14 +289,14 @@ export const NewsfeedView: React.FC = () => {
     prevWordCountRef.current = totalWords;
 
     if (previousCount === 0 && totalWords > 0) {
-      resetAndGenerate(filter, navMode);
+      resetAndGenerate(filter, navMode, selectedDeckId);
       return;
     }
 
     if (totalWords < previousCount) {
       setPosts(current => current.filter(post => S.words.has(post.wordId)));
     }
-  }, [totalWords, filter, navMode, resetAndGenerate]);
+  }, [totalWords, filter, navMode, selectedDeckId, resetAndGenerate]);
 
   /* 7. Store & Audio Subscriptions */
   useEffect(() => {
@@ -186,7 +317,7 @@ export const NewsfeedView: React.FC = () => {
     };
   }, []);
 
-  /* 8. Load More Posts (Fixed Append Pagination) */
+  /* 8. Load More Posts */
   const loadMore = useCallback(() => {
     if (exhausted || loadingMoreRef.current) return;
     loadingMoreRef.current = true;
@@ -198,6 +329,7 @@ export const NewsfeedView: React.FC = () => {
           filter,
           BATCH_SIZE,
           navMode,
+          selectedDeckId,
         );
         setExhausted(result.exhausted);
         return result.posts.length ? [...previous, ...result.posts] : previous;
@@ -205,7 +337,7 @@ export const NewsfeedView: React.FC = () => {
         loadingMoreRef.current = false;
       }
     });
-  }, [exhausted, filter, navMode]);
+  }, [exhausted, filter, navMode, selectedDeckId]);
 
   /* 9. Infinite Scroll Observer */
   useEffect(() => {
@@ -229,9 +361,9 @@ export const NewsfeedView: React.FC = () => {
 
   /* 10. Available Session Count */
   const availableCount = useMemo(
-    () => countAvailableSessionPosts(filter, navMode),
+    () => countAvailableSessionPosts(filter, navMode, selectedDeckId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filter, navMode, totalWords, posts.length, sessionReviewed],
+    [filter, navMode, selectedDeckId, totalWords, posts.length, sessionReviewed],
   );
 
   /* 11. Popover & Audio Handlers */
@@ -386,7 +518,7 @@ export const NewsfeedView: React.FC = () => {
     [mistakeAnswers],
   );
 
-  /* 14. AI Context Generation */
+  /* 14. AI Context Generation & Persistence */
   const handleRegenerateContext = useCallback(
     async (post: FeedPost, word: WordItem, silent = false) => {
       if (loadingContextRef.current.has(post.postId)) return;
@@ -404,6 +536,14 @@ export const NewsfeedView: React.FC = () => {
           previousText: post.microContext?.text,
         });
         if (!mountedRef.current) return;
+
+        if (pack.source === 'ai') {
+          const latestWord = S.words.get(word.id) || word;
+          persistWord({
+            ...latestWord,
+            contextPack: pack,
+          });
+        }
 
         const firstQuestion = pack.questions?.[0];
         const nextQuiz = firstQuestion
@@ -540,12 +680,18 @@ export const NewsfeedView: React.FC = () => {
   }, []);
 
   const handleRefresh = useCallback(() => {
-    resetAndGenerate(filter, navMode);
+    resetAndGenerate(filter, navMode, selectedDeckId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [filter, navMode, resetAndGenerate]);
+  }, [filter, navMode, selectedDeckId, resetAndGenerate]);
 
   /* 17. Empty State Copy */
   const emptyMessage = useMemo(() => {
+    if (selectedDeckId !== 'all') {
+      return {
+        title: 'Chưa có bài đăng hợp lệ trong bộ từ đang chọn',
+        desc: 'Hãy kiểm tra xem các thẻ trong bộ từ này đã có nghĩa tiếng Việt chưa, hoặc chuyển sang “Tất cả bộ từ”.',
+      };
+    }
     if (navMode === 'review') {
       return {
         title: 'Chưa có từ nào cần ôn tập trong bộ lọc này',
@@ -580,7 +726,7 @@ export const NewsfeedView: React.FC = () => {
       title: 'Không có bài đăng hợp lệ khớp bộ lọc',
       desc: 'Thử chuyển sang bộ lọc “Tất cả” hoặc tab “Dành cho bạn”.',
     };
-  }, [filter, navMode]);
+  }, [filter, navMode, selectedDeckId]);
 
   /* 18. Render */
   return (
@@ -597,6 +743,89 @@ export const NewsfeedView: React.FC = () => {
         onRefresh={handleRefresh}
         onStopAudio={handleStopAudio}
       />
+
+      {/* Thanh chọn Bộ từ / Thư mục đẩy thẳng lên Newsfeed */}
+      {S.words.size > 0 && (
+        <section
+          className="card"
+          style={{
+            padding: '10px 14px',
+            marginBottom: 12,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 10,
+            justifyContent: 'space-between',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              flexWrap: 'wrap',
+              flex: 1,
+            }}
+          >
+            <span className="small muted" style={{ fontWeight: 600 }}>
+              📁 Nguồn từ trên Newsfeed:
+            </span>
+            <select
+              value={selectedDeckId}
+              onChange={e => handleSelectDeck(e.target.value, true)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1px solid var(--line)',
+                background: 'var(--bg)',
+                color: 'var(--ink)',
+                fontSize: 13,
+                fontWeight: 600,
+                maxWidth: 280,
+              }}
+            >
+              <option value="all">
+                🌐 Tất cả bộ từ ({S.words.size} từ)
+              </option>
+              {availableDecks.map(d => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.count} từ)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {selectedDeckId !== 'all' && (
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => handleSelectDeck('all', true)}
+              >
+                Hiện tất cả bộ
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn small primary"
+              onClick={() => {
+                setFilter('all');
+                setNavMode('foryou');
+                resetAndGenerate('all', 'foryou', selectedDeckId);
+                toast(
+                  selectedDeckId === 'all'
+                    ? 'Đã nạp toàn bộ từ vựng (đã học & chưa học) lên Newsfeed!'
+                    : 'Đã đẩy toàn bộ từ trong nguồn đang chọn lên Newsfeed!',
+                  'ok',
+                );
+              }}
+              title="Đưa tất cả từ (cả đã học lẫn chưa học) của bộ đang chọn lên Bảng tin"
+            >
+              🚀 Đẩy tất cả lên Newsfeed
+            </button>
+          </div>
+        </section>
+      )}
 
       {!S.words.size ? (
         <section className="card empty">
@@ -620,13 +849,22 @@ export const NewsfeedView: React.FC = () => {
             {emptyMessage.desc}
           </p>
           <div className="row">
-            {filter !== 'all' && (
+            {selectedDeckId !== 'all' && (
               <button
                 type="button"
                 className="btn primary"
+                onClick={() => handleSelectDeck('all', true)}
+              >
+                Xem tất cả bộ từ
+              </button>
+            )}
+            {filter !== 'all' && (
+              <button
+                type="button"
+                className="btn"
                 onClick={() => setFilter('all')}
               >
-                Xem tất cả
+                Xem tất cả trạng thái
               </button>
             )}
             {navMode !== 'foryou' && (

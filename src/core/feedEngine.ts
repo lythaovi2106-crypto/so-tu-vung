@@ -1144,8 +1144,12 @@ export function buildFeedPostForType(
 export function getFilteredFeedWords(
   filter: FeedFilter,
   navMode: FeedNavMode = 'foryou',
+  deckId: string = 'all',
 ): WordItem[] {
-  const base = wordsInDeck('all').filter(
+  const base = wordsInDeck(deckId || 'all').filter(
+    w => isLexical(w) && Boolean(String(w.word || '').trim()),
+  );
+  const allLex = wordsInDeck('all').filter(
     w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
 
@@ -1164,7 +1168,8 @@ export function getFilteredFeedWords(
     list = base.filter(w => isDue(w));
   }
 
-  if (navMode === 'review') {
+  // Khi đang chọn 1 bộ từ cụ thể (deckId !== 'all'), cho phép hiển thị cả từ mới lẫn từ đã học
+  if (navMode === 'review' && deckId === 'all') {
     list = list.filter(
       w =>
         (w.srs?.state || 0) > 0 ||
@@ -1174,18 +1179,19 @@ export function getFilteredFeedWords(
   }
 
   return list.filter(
-    w => getValidFormatsForWord(w, base, navMode, filter).length > 0,
+    w => getValidFormatsForWord(w, allLex, navMode, filter).length > 0,
   );
 }
 
 export function countAvailableSessionPosts(
   filter: FeedFilter,
   navMode: FeedNavMode = 'foryou',
+  deckId: string = 'all',
 ): number {
   const allLex = wordsInDeck('all').filter(
     w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
-  const pool = getFilteredFeedWords(filter, navMode);
+  const pool = getFilteredFeedWords(filter, navMode, deckId);
 
   let total = 0;
   for (const w of pool) {
@@ -1333,11 +1339,12 @@ export function generateFeedBatch(
   filter: FeedFilter,
   batchSize = 6,
   navMode: FeedNavMode = 'foryou',
+  deckId: string = 'all',
 ): FeedBatchResult {
   const allLexical = wordsInDeck('all').filter(
     w => isLexical(w) && Boolean(String(w.word || '').trim()),
   );
-  const eligibleWords = getFilteredFeedWords(filter, navMode);
+  const eligibleWords = getFilteredFeedWords(filter, navMode, deckId);
 
   if (!eligibleWords.length) {
     return { posts: [], exhausted: true };
