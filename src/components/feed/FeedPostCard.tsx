@@ -101,6 +101,18 @@ const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
   const typeMeta = POST_TYPE_META[post.type];
   const isExplore = EXPLORE_TYPES.has(post.type);
 
+  const handleToggleStar = (targetWord: WordItem) => {
+    const article = document.querySelector<HTMLElement>(`.feed-card[data-feed-post-id="${post.postId}"]`);
+    const icon = article?.querySelector<HTMLElement>('.feed-action-bar > .feed-act-btn .feed-act-ic');
+    if (icon) {
+      icon.classList.remove('anim-pop');
+      void icon.offsetWidth;
+      icon.classList.add('anim-pop');
+      icon.addEventListener('animationend', () => icon.classList.remove('anim-pop'), { once: true });
+    }
+    onToggleStar(targetWord);
+  };
+
   return (
     <article
       className="feed-card"
@@ -205,7 +217,7 @@ const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
         onPlayAudio={onPlayAudio}
         onToggleRate={onToggleRate}
         onToggleAudioTarget={onToggleAudioTarget}
-        onToggleStar={onToggleStar}
+        onToggleStar={handleToggleStar}
         onRemember={onRemember}
         onFuzzy={onFuzzy}
       />

@@ -14,6 +14,7 @@ import { type PostRatingStatus } from '../components/feed/FeedActionBar';
 import { FeedHeader } from '../components/feed/FeedHeader';
 import { FeedPostCard } from '../components/feed/FeedPostCard';
 import { checkFillBlankAnswer } from '../components/feed/FeedQuizFormats';
+import { burstConfetti, floatXp } from '../core/effects';
 import { aiContextPack } from '../core/ai';
 import {
   FeedState,
@@ -77,6 +78,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   const [sessionReviewed, setSessionReviewed] = useState(
     () => FeedState.sessionReviewed,
   );
+  const [comboStreak, setComboStreak] = useState(0);
   const [popover, setPopover] = useState<PopoverAnchor | null>(null);
   const [repeatActive, setRepeatActive] = useState(
     () => RepeatController.getState().active,
@@ -137,6 +139,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   const trimAnchorRef = useRef<{ postId: string; top: number } | null>(null);
   const emptyCycleRef = useRef(false);
   const mountedRef = useRef(true);
+  const comboStreakRef = useRef(0);
   const activeAudioPostIdRef = useRef(activeAudioPostId);
   const choiceAnswersRef = useRef(choiceAnswers);
   const fillInputsRef = useRef(fillInputs);
@@ -147,6 +150,35 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
   fillInputsRef.current = fillInputs;
   fillSubmittedRef.current = fillSubmitted;
   mistakeAnswersRef.current = mistakeAnswers;
+
+  const rewardFeedAnswer = useCallback((postId: string) => {
+    const card = Array.from(document.querySelectorAll<HTMLElement>('.feed-card[data-feed-post-id]'))
+      .find(element => element.dataset.feedPostId === postId);
+    const rect = card?.getBoundingClientRect();
+    const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+    const y = rect ? rect.top + Math.min(90, rect.height * .28) : 120;
+    burstConfetti(x, y);
+    floatXp(x, y, '+10 XP');
+    const nextCombo = comboStreakRef.current + 1;
+    comboStreakRef.current = nextCombo;
+    setComboStreak(nextCombo);
+    if (nextCombo >= 3 && nextCombo % 3 === 0) {
+      floatXp(x, y - 28, `🔥 Combo x${nextCombo}!`);
+    }
+  }, []);
+
+  const shakeFeedCard = useCallback((postId: string) => {
+    const card = Array.from(document.querySelectorAll<HTMLElement>('.feed-card[data-feed-post-id]'))
+      .find(element => element.dataset.feedPostId === postId);
+    if (card) {
+      card.classList.remove('anim-shake');
+      void card.offsetWidth;
+      card.classList.add('anim-shake');
+      card.addEventListener('animationend', () => card.classList.remove('anim-shake'), { once: true });
+    }
+    comboStreakRef.current = 0;
+    setComboStreak(0);
+  }, []);
 
   useEffect(() => {
     let previousWordCount = totalWords;
@@ -403,6 +435,8 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       emptyCycleRef.current = false;
 
       FeedState.refreshSession();
+      comboStreakRef.current = 0;
+      setComboStreak(0);
       let result = generateFeedBatch(
         [],
         nextFilter,
@@ -682,6 +716,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
       if (!updated) return;
 
       Sfx.play('ok');
+      rewardFeedAnswer(post.postId);
       setRatingStatus(previous => ({
         ...previous,
         [post.postId]: 'remembered',
@@ -694,7 +729,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
     } finally {
       setRatingBusy(previous => ({ ...previous, [post.postId]: false }));
     }
-  }, []);
+  }, [rewardFeedAnswer]);
 
   const handleFuzzy = useCallback((post: FeedPost, word: WordItem) => {
     if (FeedState.isPostRated(post.postId)) return;
@@ -726,8 +761,10 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
         [postId]: option.label,
       };
       setChoiceAnswers(choiceAnswersRef.current);
+      if (option.isCorrect) rewardFeedAnswer(postId);
+      else shakeFeedCard(postId);
     },
-    [],
+    [rewardFeedAnswer, shakeFeedCard],
   );
 
   const handleFillInputChange = useCallback((postId: string, value: string) => {
@@ -748,8 +785,10 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
         [post.postId]: { value, isCorrect },
       };
       setFillSubmitted(fillSubmittedRef.current);
+      if (isCorrect) rewardFeedAnswer(post.postId);
+      else shakeFeedCard(post.postId);
     },
-    [],
+    [rewardFeedAnswer, shakeFeedCard],
   );
 
   const handleSelectMistake = useCallback(
@@ -762,8 +801,10 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
         [postId]: index,
       };
       setMistakeAnswers(mistakeAnswersRef.current);
+      if (isCorrect) rewardFeedAnswer(postId);
+      else shakeFeedCard(postId);
     },
-    [],
+    [rewardFeedAnswer, shakeFeedCard],
   );
 
   /* 14. AI Context Generation & Persistence */
@@ -975,6 +1016,7 @@ export const NewsfeedView: React.FC<NewsfeedViewProps> = ({ onLookupText }) => {
         availableCount={availableCount}
         visibleCount={posts.length}
         sessionReviewed={sessionReviewed}
+        comboStreak={comboStreak}
         repeatActive={repeatActive}
         onNavChange={handleNavChange}
         onFilterChange={handleFilterChange}
