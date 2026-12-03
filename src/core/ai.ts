@@ -426,6 +426,39 @@ export async function askAI(
   }
 }
 
+export type MindMapTutorMode = 'essence' | 'contrast' | 'dialogue';
+
+export async function aiMindMapTutor(input: {
+  mode: MindMapTutorMode;
+  title: string;
+  meaning?: string;
+  pos?: string;
+  definition?: string;
+  parent?: string;
+  examples?: string[];
+}): Promise<string> {
+  const title = cleanString(input.title, 200);
+  if (!title) throw new Error('Node chưa có tên kiến thức.');
+  const instructions: Record<MindMapTutorMode, string> = {
+    essence: 'Giảng bản chất bằng hình ảnh trực quan, dễ hiểu cho người học A1-A2; kèm mẹo liên tưởng và một ví dụ Anh-Việt.',
+    contrast: 'Phân biệt 2-3 từ/cấu trúc dễ nhầm. Mỗi cặp một dòng theo dạng A ≠ B: khác nhau ở đâu và ví dụ ngắn. Không bịa đối chiếu.',
+    dialogue: 'Tạo hội thoại đúng 2 câu tiếng Anh có dùng kiến thức mục tiêu, kèm dịch tiếng Việt và một câu hỏi tự kiểm tra có đáp án.',
+  };
+  const prompt = `Bạn là gia sư tiếng Anh cá nhân cho người Việt trình độ A1-A2. Giảng ngắn gọn, chính xác, thân thiện; giải thích thuật ngữ khó trước khi dùng.
+
+KIẾN THỨC: "${title}"
+NGHĨA: "${cleanString(input.meaning, 700)}"
+LOẠI TỪ / VAI TRÒ: "${cleanString(input.pos, 150)}"
+GIẢI THÍCH HIỆN CÓ: "${cleanString(input.definition, 1200)}"
+NHÁNH CHA: "${cleanString(input.parent, 300)}"
+VÍ DỤ: ${safeArray(input.examples).map(x => cleanString(x, 250)).filter(Boolean).slice(0, 4).join(' | ')}
+
+NHIỆM VỤ: ${instructions[input.mode]}
+Trả lời bằng tiếng Việt, giữ ví dụ tiếng Anh tự nhiên. Dùng tiêu đề ngắn và gạch đầu dòng khi hữu ích. Không tạo thông tin không có căn cứ.`;
+  const result = await askAI(prompt, { tier: 'quick' });
+  return cleanString(result.text, 7000) || 'AI chưa tạo được bài giảng. Em thử lại nhé.';
+}
+
 /* =========================================================
    5. VOCABULARY / PHRASE / GRAMMAR GENERATION
 ========================================================= */
