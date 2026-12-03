@@ -434,6 +434,16 @@ export interface AIExplainNodeInput {
   pitfalls: string[];
 }
 
+export interface AIChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AIChatNodeInput extends AIExplainNodeInput {
+  history: AIChatTurn[];
+  question: string;
+}
+
 export async function aiExplainNode(input: AIExplainNodeInput): Promise<string> {
   if (!aiOn()) {
     throw makeAIError('not_available', aiHint());
@@ -458,6 +468,46 @@ Không bịa quy tắc, dữ kiện, ví dụ hoặc nghĩa không có căn cứ
     throw makeAIError('empty_response', 'AI chưa trả về phần giảng giải.');
   }
   return explanation;
+}
+
+export async function aiChatNode(input: AIChatNodeInput): Promise<string> {
+  const question = cleanString(input.question, 2000);
+  if (!question) {
+    throw makeAIError('bad_request', 'Hãy nhập câu hỏi trước khi gửi.');
+  }
+  if (!aiOn()) {
+    throw makeAIError('not_available', aiHint());
+  }
+
+  const history = input.history
+    .slice(-8)
+    .map(turn => {
+      const speaker = turn.role === 'user' ? 'Người học' : 'Gia sư AI';
+      return `${speaker}: ${cleanString(turn.content, 1500)}`;
+    })
+    .filter(turn => !turn.endsWith(': '))
+    .join('\n');
+  const prompt = `Bạn là gia sư tiếng Anh thân thiện, đang trò chuyện trực tiếp với một người học Việt Nam.
+Trả lời câu hỏi hiện tại bằng tiếng Việt, giữ ví dụ tiếng Anh kèm bản dịch. Trả lời tự nhiên, ngắn gọn và bám đúng ngữ cảnh; không bịa quy tắc hay ví dụ.
+
+Chủ điểm/thẻ: ${cleanString(input.title, 180)}
+Ngữ cảnh trong sơ đồ: ${cleanString(input.context, 1000)}
+Tóm tắt trên thẻ: ${cleanString(input.summary, 1800)}
+Ví dụ/cách dùng đã có: ${input.examples.map(item => cleanString(item, 400)).filter(Boolean).join('\n') || 'Chưa có.'}
+Mẹo/lỗi cần tránh: ${input.pitfalls.map(item => cleanString(item, 300)).filter(Boolean).join('\n') || 'Chưa có.'}
+
+Lịch sử gần đây:
+${history || 'Chưa có.'}
+
+Câu hỏi mới:
+${question}`;
+
+  const response = await askAI(prompt, { tier: 'quick' });
+  const answer = cleanString(response.text, 5000);
+  if (!answer) {
+    throw makeAIError('empty_response', 'Gia sư AI chưa trả về câu trả lời.');
+  }
+  return answer;
 }
 
 /* =========================================================

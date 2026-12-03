@@ -1,5 +1,5 @@
 import {
-  aiAsk,
+  aiChatNode,
   aiExplainNode,
   aiGenerate,
   aiGrammarTopic,
@@ -102,8 +102,99 @@ import {
   sanitizeHtml,
 } from '../core/utils';
 import { Sfx } from '../core/speech';
+import type { AIChatTurn } from '../core/ai';
 
 /* ================= Shared HTML & UI helpers ================= */
+interface AiChatBubble extends AIChatTurn {
+  pending?: boolean;
+  error?: boolean;
+}
+
+function renderAiInline(rawText: string): string {
+  return esc(rawText)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/(^|\s)#{1,6}\s*/g, '$1')
+    .replace(/#{2,6}/g, '')
+    .replace(/\*{1,3}/g, '')
+    .replace(/---+/g, '—');
+}
+
+export function renderRichAiHtml(rawText: string): string {
+  const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+  const html: string[] = [];
+  let paragraph: string[] = [];
+  let list: 'ul' | 'ol' | null = null;
+  const closeParagraph = () => {
+    if (!paragraph.length) return;
+    html.push(`<p>${renderAiInline(paragraph.join(' '))}</p>`);
+    paragraph = [];
+  };
+  const closeList = () => {
+    if (!list) return;
+    html.push(`</${list}>`);
+    list = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || /^(-{3,}|_{3,}|\*{3,})$/.test(line)) {
+      closeParagraph();
+      closeList();
+      continue;
+    }
+
+    const heading = line.match(/^#{1,6}\s+(.+)$/);
+    if (heading) {
+      closeParagraph();
+      closeList();
+      html.push(`<h4 class="ai-rich-heading">${renderAiInline(heading[1])}</h4>`);
+      continue;
+    }
+
+    const bullet = line.match(/^[*+-]\s+(.+)$/);
+    const ordered = line.match(/^\d+[.)]\s+(.+)$/);
+    if (bullet || ordered) {
+      closeParagraph();
+      const nextList = bullet ? 'ul' : 'ol';
+      if (list !== nextList) {
+        closeList();
+        html.push(`<${nextList}>`);
+        list = nextList;
+      }
+      html.push(`<li>${renderAiInline((bullet || ordered)![1])}</li>`);
+      continue;
+    }
+
+    closeList();
+    paragraph.push(line);
+  }
+  closeParagraph();
+  closeList();
+  return html.join('');
+}
+
+function renderAiChatBubbles(messages: readonly AiChatBubble[]): string {
+  return messages.slice(-40)
+    .map(message => {
+      const assistant = message.role === 'assistant';
+      const body = message.pending
+        ? '<span class="spin"></span> Gia sư AI đang soạn câu trả lời…'
+        : assistant
+          ? renderRichAiHtml(message.content)
+          : esc(message.content);
+      return `<div class="ai-chat-row ${assistant ? 'assistant' : 'user'}">
+        ${assistant ? '<span class="ai-chat-avatar" aria-hidden="true">✨</span>' : ''}
+        <div class="ai-chat-bubble${message.error ? ' error' : ''}">
+          ${assistant ? '<b class="ai-chat-name">Gia sư AI</b>' : ''}
+          <div class="ai-chat-text">${body}</div>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
 export function sayBtn(text: string, title = 'Nghe'): string {
   return `<button type="button" class="say" data-say="${esc(text)}" title="${esc(title)}" aria-label="${esc(title)}">🔊</button>`;
 }
@@ -405,6 +496,11 @@ export function srsLine(w: WordItem): string {
 export function openWord(id: string): void {
   const w = S.words.get(id);
   if (!w) return;
+  const chatWord = w;
+  const chatHistory: AiChatBubble[] = [
+    { role: 'assistant', content: `Chào bạn! Mình có thể cùng bạn luyện cách dùng “${w.word}”.` },
+  ];
+  let aiChatBusy = false;
   const m = openModal(`
     <div class="modal-head"><div class="row">${srsLine(w)}</div><button class="icon-btn" data-a="close" aria-label="Đóng">✕</button></div>
     ${renderFull(w)}
@@ -424,13 +520,22 @@ export function openWord(id: string): void {
     </div>
     ${
       aiOn()
-        ? `<div class="stack">
-      <div class="eyebrow">Hỏi AI về từ này</div>
-      <div class="row">${['Phân biệt với từ đồng nghĩa', 'Cho thêm 3 ví dụ đời thường', 'Mẹo phát âm', 'Dùng thế nào trong IELTS Speaking?'].map(q => `<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
-      <form class="row" id="ask-form"><input type="text" id="ask-q" placeholder="Ví dụ: khi nào dùng ${esc(w.word)} thay cho ${esc((w.synonyms || [])[0] || '…')}?" style="flex:1"><button class="btn">Hỏi</button></form>
-      <div id="ask-out"></div></div>`
+        ? `<section class="ai-chat">
+      <header class="ai-chat-head"><span class="ai-chat-avatar" aria-hidden="true">✨</span><div><b>Gia sư AI</b><span>Hỏi tiếp về “${esc(w.word)}”</span></div></header>
+      <div class="ai-chat-thread" id="ask-thread" aria-live="polite"></div>
+      <div class="ai-chat-prompts">${['Phân biệt với từ đồng nghĩa', 'Cho thêm 3 ví dụ đời thường', 'Mẹo phát âm', 'Dùng thế nào trong IELTS Speaking?'].map(q => `<button type="button" class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      <form class="ai-chat-compose" id="ask-form"><textarea id="ask-q" rows="2" placeholder="Ví dụ: khi nào dùng ${esc(w.word)} thay cho ${esc((w.synonyms || [])[0] || '…')}?" aria-label="Câu hỏi cho Gia sư AI"></textarea><button class="btn primary" type="submit">Gửi / Hỏi ✨</button></form>
+    </section>`
         : ''
     }`);
+
+  const askThread = () => {
+    const out = $('#ask-thread', m);
+    if (!out) return;
+    out.innerHTML = renderAiChatBubbles(chatHistory);
+    out.scrollTop = out.scrollHeight;
+  };
+  askThread();
 
   m.addEventListener('click', async e => {
     const target = e.target as Element;
@@ -475,10 +580,14 @@ export function openWord(id: string): void {
     if (a === 'wmap') {
       if (typeOf(w) === 'gcard' && deckById(deckOf(w))) {
         closeModal();
-        openDeckMap(deckById(deckOf(w))!);
+        openDeckMap(deckById(deckOf(w))!, w.id);
       } else {
         closeModal();
-        openMindMap(wordMap(w), { title: w.word, sub: 'Sơ đồ của thẻ: nghĩa, collocation, họ từ, cách dùng…' });
+        openMindMap(wordMap(w), {
+          title: w.word,
+          sub: 'Sơ đồ của thẻ: nghĩa, collocation, họ từ, cách dùng…',
+          wordId: w.id,
+        });
       }
     }
     if (a === 'img') openImagePicker(w);
@@ -545,21 +654,61 @@ export function openWord(id: string): void {
 
   const form = $('#ask-form', m);
   async function ask(qText: string) {
-    const out = $('#ask-out', m);
-    if (!out || !w) return;
-    out.innerHTML = '<p class="muted"><span class="spin"></span> AI đang trả lời…</p>';
+    const question = qText.trim();
+    if (!question || aiChatBusy) return;
+    const history = chatHistory
+      .filter(message => !message.pending)
+      .map(({ role, content }) => ({ role, content }));
+    chatHistory.push(
+      { role: 'user', content: question },
+      { role: 'assistant', content: '', pending: true },
+    );
+    aiChatBusy = true;
+    const sendButton = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (sendButton) sendButton.disabled = true;
+    askThread();
     try {
-      const ans = await aiAsk(w, qText);
-      out.innerHTML = '<div class="ai-answer"></div>';
-      out.firstElementChild!.textContent = ans;
-    } catch {
-      out.innerHTML = '<p class="muted">Chưa hỏi được AI. Thử lại sau.</p>';
+      const answer = await aiChatNode({
+        title: `${chatWord.word}${chatWord.vi ? ` — ${chatWord.vi}` : ''}`,
+        context: `${deckName(chatWord.deck)} · ${typeOf(chatWord)}`,
+        summary: chatWord.core || chatWord.vi || chatWord.note || chatWord.explain || chatWord.word,
+        examples: [
+          ...(chatWord.examples || []).map(example =>
+            [example.en, example.vi].filter(Boolean).join(' — '),
+          ),
+          chatWord.example ? [chatWord.example, chatWord.example_vi].filter(Boolean).join(' — ') : '',
+        ].filter(Boolean),
+        pitfalls: [
+          ...(chatWord.mistakes || []).map(item => `${item.wrong} → ${item.right}: ${item.why}`),
+          ...(chatWord.contrast || []).map(item => `So với ${item.vs}: ${item.diff}`),
+        ],
+        history,
+        question,
+      });
+      chatHistory[chatHistory.length - 1] = {
+        role: 'assistant',
+        content: answer,
+      };
+    } catch (error: unknown) {
+      chatHistory[chatHistory.length - 1] = {
+        role: 'assistant',
+        content: error instanceof Error ? error.message : 'Chưa gửi được câu hỏi. Hãy thử lại.',
+        error: true,
+      };
+    } finally {
+      aiChatBusy = false;
+      if (sendButton) sendButton.disabled = false;
+      askThread();
     }
   }
   form?.addEventListener('submit', e => {
     e.preventDefault();
-    const v = ($<HTMLInputElement>('#ask-q', m)?.value || '').trim();
-    if (v) ask(v);
+    const input = $<HTMLTextAreaElement>('#ask-q', m);
+    const question = input?.value.trim() || '';
+    if (question) {
+      if (input) input.value = '';
+      ask(question);
+    }
   });
 }
 
@@ -1427,6 +1576,8 @@ interface MMState {
   teachingNodeId: string | null;
   teachingBusyKey: string | null;
   teachingError: string;
+  chatMessages: Map<string, AiChatBubble[]>;
+  chatBusyKey: string | null;
 }
 
 let MM: MMState | null = null;
@@ -1552,7 +1703,7 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
     <main class="mm-notebook" hidden></main>
     <aside class="mm-teach-drawer" hidden aria-live="polite"></aside>`;
   document.body.appendChild(el);
-  const sourceKey = String(opts.deckId || opts.cacheKey || opts.title || tree.t);
+  const sourceKey = String(opts.deckId || opts.cacheKey || opts.wordId || opts.title || tree.t);
   MM = {
     tree: mmCompactTree(mmIds(clone(tree), sourceKey)),
     opts,
@@ -1570,10 +1721,15 @@ export function openMindMap(tree: MindMapNode | null, opts: any = {}): void {
     teachingNodeId: null,
     teachingBusyKey: null,
     teachingError: '',
+    chatMessages: new Map(),
+    chatBusyKey: null,
   };
   el.querySelector('.mm-tools')?.addEventListener('click', mmTool);
   el.querySelector('.mm-notebook')?.addEventListener('click', mmNotebookClick);
-  el.querySelector('.mm-teach-drawer')?.addEventListener('click', mmTeachTool);
+  const teachingPanel = el.querySelector('.mm-teach-drawer');
+  teachingPanel?.addEventListener('click', mmTeachTool);
+  teachingPanel?.addEventListener('submit', mmChatSubmit);
+  teachingPanel?.addEventListener('keydown', mmChatKeydown);
   mmBindPan();
   mmRender();
   mmFit();
@@ -1661,6 +1817,37 @@ function mmNodePath(root: MindMapNode, id: string, path: MindMapNode[] = []): Mi
   return null;
 }
 
+function mmFirstReferencedWord(node: MindMapNode): WordItem | undefined {
+  if (node.ref) {
+    const word = S.words.get(node.ref);
+    if (word) return word;
+  }
+  for (const child of node.c || []) {
+    const word = mmFirstReferencedWord(child);
+    if (word) return word;
+  }
+  return undefined;
+}
+
+function mmResolveWord(node: MindMapNode, path: MindMapNode[]): WordItem | undefined {
+  if (node.ref) {
+    const direct = S.words.get(node.ref);
+    if (direct) return direct;
+  }
+  for (let index = path.length - 2; index >= 0; index--) {
+    const owner = path[index].ref ? S.words.get(path[index].ref!) : undefined;
+    if (owner) return owner;
+  }
+  const defaultId = String(MM?.opts.wordId || '');
+  if (node.id === MM?.tree.id && defaultId) {
+    const defaultWord = S.words.get(defaultId);
+    if (defaultWord) return defaultWord;
+  }
+  const descendant = mmFirstReferencedWord(node);
+  if (descendant) return descendant;
+  return defaultId ? S.words.get(defaultId) : undefined;
+}
+
 function mmTeachingKey(node: MindMapNode): string {
   if (!MM) return node.id || node.t;
   const source = String(MM.opts.deckId || MM.opts.cacheKey || MM.opts.title || MM.tree.t);
@@ -1680,7 +1867,7 @@ function mmTeachingContent(node: MindMapNode): {
   }
 
   const path = mmNodePath(MM.tree, node.id || '') || [MM.tree, node];
-  const word = node.ref ? S.words.get(node.ref) : undefined;
+  const word = mmResolveWord(node, path);
   const examples = word
     ? [
         ...(word.uses || []).map(use =>
@@ -1775,13 +1962,26 @@ function mmRenderTeaching(): void {
   const key = mmTeachingKey(node);
   const cached = mmExplanationCache.get(key);
   const available = aiOn();
+  const chatMessages = MM.chatMessages.get(key) || [];
+  const displayMessages: AiChatBubble[] = chatMessages.length
+    ? chatMessages
+    : [{
+        role: 'assistant',
+        content: `Mình là Gia sư AI. Hãy hỏi tiếp về “${content.title}”.`,
+      }];
+  const chatBusy = Boolean(MM.chatBusyKey);
+  const quickQuestions = [
+    'Giải thích bằng ví dụ đời thường',
+    `Đặt 3 câu giao tiếp với “${content.word?.word || node.t}”`,
+    'Có gì dễ nhầm?',
+  ];
   panel.hidden = false;
   panel.innerHTML = `<div class="mm-teach-head">
       <div><span class="small muted">GIA SƯ SỔ TAY</span><h2>${esc(content.title)}</h2></div>
       <button type="button" class="icon-btn" data-teach="close" aria-label="Đóng phần giảng">✕</button>
     </div>
     <div class="mm-teach-content">
-      ${cached ? `<section class="mm-teach-ai"><b>✨ AI giảng dễ hiểu</b><div class="mm-teach-ai-output">${esc(cached)}</div></section>` : ''}
+      ${cached ? `<section class="mm-teach-ai"><b>✨ AI giảng dễ hiểu</b><div class="mm-teach-ai-output">${renderRichAiHtml(cached)}</div></section>` : ''}
       <section class="mm-teach-block"><b>1. Hiểu bản chất trong một câu</b><p>${esc(content.summary)}</p></section>
       <section class="mm-teach-block"><b>2. Cách dùng & ví dụ thực tế</b>${content.examples.length
         ? `<ul>${content.examples.map(example => `<li>${esc(example)}</li>`).join('')}</ul>`
@@ -1793,11 +1993,22 @@ function mmRenderTeaching(): void {
       ${MM.teachingError ? `<p class="mm-teach-error" role="alert">${esc(MM.teachingError)}</p>` : ''}
       ${!available ? '<p class="mm-teach-status">Đang dùng ghi chú sẵn có trên thẻ. Bật AI trong Cài đặt để tạo lời giảng riêng.</p>' : ''}
     </div>
+    <section class="mm-chat">
+      <div class="mm-chat-title"><b>💬 Hỏi tiếp Gia sư AI</b><span>Lịch sử được giữ theo nhánh đang chọn</span></div>
+      <div class="mm-chat-thread" data-chat-thread aria-live="polite">${renderAiChatBubbles(displayMessages)}</div>
+      <div class="mm-chat-prompts">${quickQuestions.map(question => `<button type="button" class="chip" data-chat-prompt="${esc(question)}" ${chatBusy ? 'disabled' : ''}>${esc(question)}</button>`).join('')}</div>
+      <form class="mm-chat-compose" data-chat-form>
+        <textarea rows="2" data-chat-input aria-label="Câu hỏi cho Gia sư AI" placeholder="Hỏi bất kỳ điều gì về chủ điểm này…" ${chatBusy ? 'disabled' : ''}></textarea>
+        <button type="submit" class="btn sm primary" ${chatBusy ? 'disabled' : ''}>Gửi / Hỏi ✨</button>
+      </form>
+    </section>
     <div class="mm-teach-actions">
       <button type="button" class="btn sm" data-teach="listen">🔊 Nghe</button>
       <button type="button" class="btn sm primary" data-teach="ai" ${available && MM.teachingBusyKey !== key ? '' : 'disabled'}>✨ AI giảng dễ hiểu</button>
-      ${content.word ? '<button type="button" class="btn sm" data-teach="open">Mở thẻ ↗</button>' : ''}
+      ${content.word ? '<button type="button" class="btn sm" data-teach="open">🃏 Xem thẻ Flashcard</button>' : ''}
     </div>`;
+  const thread = panel.querySelector<HTMLElement>('[data-chat-thread]');
+  if (thread) thread.scrollTop = thread.scrollHeight;
 }
 
 function pathParentLabel(root: MindMapNode, id: string): string {
@@ -1805,9 +2016,108 @@ function pathParentLabel(root: MindMapNode, id: string): string {
   return path && path.length > 1 ? path[path.length - 2].t : root.t;
 }
 
+function mmLocalChatAnswer(content: ReturnType<typeof mmTeachingContent>): string {
+  const examples = content.examples.slice(0, 3);
+  const tips = content.pitfalls.slice(0, 3);
+  return [
+    'Mình chưa được bật AI nên đang trả lời dựa trên ghi chú có sẵn trong thẻ:',
+    `Bản chất: ${content.summary}`,
+    examples.length ? `Ví dụ/cách dùng:\n${examples.map(item => `- ${item}`).join('\n')}` : '',
+    tips.length ? `Mẹo cần nhớ:\n${tips.map(item => `- ${item}`).join('\n')}` : '',
+    'Bạn có thể tiếp tục hỏi; bật API key trong Cài đặt để Gia sư AI trả lời tự do theo câu hỏi.',
+  ].filter(Boolean).join('\n\n');
+}
+
+async function mmSendNodeChat(questionText: string): Promise<void> {
+  if (!MM || !MM.teachingNodeId || MM.chatBusyKey) return;
+  const mapState = MM;
+  const question = questionText.trim();
+  if (!question) return;
+  const node = mmFind(mapState.tree, mapState.teachingNodeId!)?.node;
+  if (!node) return;
+
+  const content = mmTeachingContent(node);
+  const key = mmTeachingKey(node);
+  const history = mapState.chatMessages.get(key) || [];
+  const priorTurns: AIChatTurn[] = history
+    .filter(message => !message.pending)
+    .map(({ role, content: text }) => ({ role, content: text }));
+  const nextMessages: AiChatBubble[] = [
+    ...history,
+    { role: 'user', content: question },
+    { role: 'assistant', content: '', pending: true },
+  ];
+  mapState.chatMessages.set(key, nextMessages);
+  mapState.chatBusyKey = key;
+  mmRenderTeaching();
+
+  try {
+    const answer = aiOn()
+      ? await aiChatNode({
+          title: content.title,
+          context: content.context,
+          summary: content.summary,
+          examples: content.examples,
+          pitfalls: content.pitfalls,
+          history: priorTurns,
+          question,
+        })
+      : mmLocalChatAnswer(content);
+    const messages = mapState.chatMessages.get(key) || nextMessages;
+    messages[messages.length - 1] = { role: 'assistant', content: answer };
+    mapState.chatMessages.set(key, messages);
+  } catch (error: unknown) {
+    const messages = mapState.chatMessages.get(key) || nextMessages;
+    const message = error instanceof Error ? error.message : 'Chưa gửi được câu hỏi. Hãy thử lại.';
+    messages[messages.length - 1] = {
+      role: 'assistant',
+      content: `Chưa gửi được câu hỏi: ${message}`,
+      error: true,
+    };
+    mapState.chatMessages.set(key, messages);
+  } finally {
+    if (MM === mapState && mapState.chatBusyKey === key) mapState.chatBusyKey = null;
+    if (MM === mapState && mapState.teachingNodeId) {
+      const selected = mmFind(mapState.tree, mapState.teachingNodeId)?.node;
+      if (selected && mmTeachingKey(selected) === key) mmRenderTeaching();
+    }
+  }
+}
+
+function mmChatSubmit(event: Event): void {
+  const form = (event.target as Element).closest<HTMLFormElement>('[data-chat-form]');
+  if (!form) return;
+  event.preventDefault();
+  const input = form.querySelector<HTMLTextAreaElement>('[data-chat-input]');
+  const question = input?.value.trim() || '';
+  if (!question) return;
+  if (input) input.value = '';
+  void mmSendNodeChat(question);
+}
+
+function mmChatKeydown(event: Event): void {
+  const keyboard = event as KeyboardEvent;
+  const input = event.target as HTMLElement;
+  if (
+    keyboard.key !== 'Enter' ||
+    keyboard.shiftKey ||
+    !input.matches('textarea[data-chat-input]')
+  ) {
+    return;
+  }
+  event.preventDefault();
+  input.closest('form')?.requestSubmit();
+}
+
 async function mmTeachTool(event: Event): Promise<void> {
   if (!MM) return;
-  const button = (event.target as Element).closest<HTMLButtonElement>('[data-teach]');
+  const target = event.target as Element;
+  const prompt = target.closest<HTMLElement>('[data-chat-prompt]');
+  if (prompt?.dataset.chatPrompt) {
+    void mmSendNodeChat(prompt.dataset.chatPrompt);
+    return;
+  }
+  const button = target.closest<HTMLButtonElement>('[data-teach]');
   const action = button?.dataset.teach;
   const node = MM.teachingNodeId ? mmFind(MM.tree, MM.teachingNodeId)?.node : undefined;
   if (!action || !node) return;
@@ -2223,6 +2533,7 @@ export function wordMap(w: WordItem): MindMapNode {
   if (t === 'grammar') {
     return {
       t: w.word,
+      ref: w.id,
       c: [
         w.core ? { t: 'Bản chất', c: [{ t: cut(w.core, 120) }] } : null,
         (w.form || []).length ? { t: 'Công thức', c: w.form.map(f => ({ t: `${f.label}: ${f.formula}` })) } : null,
@@ -2242,6 +2553,7 @@ export function wordMap(w: WordItem): MindMapNode {
   if (t === 'gcard') {
     return {
       t: cut(w.word, 90),
+      ref: w.id,
       c: [
         { t: 'Đáp án', c: [{ t: w.vi }] },
         w.explain ? { t: 'Vì sao', c: [{ t: cut(w.explain, 120) }] } : null,
@@ -2256,6 +2568,7 @@ export function wordMap(w: WordItem): MindMapNode {
   const m = w.memory || ({} as any);
   return {
     t: w.word,
+    ref: w.id,
     c: [
       {
         t: 'Nghĩa',
@@ -2325,7 +2638,11 @@ function autoDeckMap(d: DeckItem): MindMapNode {
   const ov = ws.find(w => typeOf(w) === 'grammar');
   if (d.kind === 'grammar' || gcs.length) {
     const kids: MindMapNode[] = [];
-    if (ov) kids.push(...(wordMap(ov).c || []));
+    if (ov) {
+      kids.push(
+        ...(wordMap(ov).c || []).map(node => ({ ...node, ref: ov.id })),
+      );
+    }
     GK_ORDER.forEach(k => {
       const arr = gcs.filter(w => w.gkind === k);
       if (arr.length) kids.push({ t: `Thẻ ${GK[k].l} (${arr.length})`, collapsed: true, c: arr.map(w => ({ t: cut(w.word, 60), ref: w.id })) });
@@ -2369,14 +2686,16 @@ function deckMapWithNew(d: DeckItem): MindMapNode {
   return tree;
 }
 
-export function openDeckMap(d: DeckItem): void {
+export function openDeckMap(d: DeckItem, focusWordId?: string): void {
   const tree = d.mindmap ? deckMapWithNew(d) : autoDeckMap(d);
+  const defaultWordId = focusWordId || wordsInDeck('d:' + d.id, true)[0]?.id;
   const lex = d.kind !== 'grammar';
   openMindMap(tree, {
     title: d.name,
     sub: d.mindmap ? 'Sơ đồ đã lưu' : 'Tự tạo từ các thẻ trong bộ',
     editable: true,
     deckId: d.id,
+    wordId: defaultWordId,
     extra:
       (lex && aiOn() ? '<button class="btn sm" data-m="aigroup">✨ AI nhóm theo chủ đề con</button>' : '') +
       (d.mindmap ? '<button class="btn sm" data-m="rebuild">↺ Tạo lại từ thẻ</button>' : '') +
