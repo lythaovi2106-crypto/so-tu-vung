@@ -9,6 +9,7 @@ import { FeedQuizFormats } from './FeedQuizFormats';
 interface FeedPostCardProps {
   post: FeedPost;
   word: WordItem;
+  starred: boolean;
   spoilerOpen: boolean;
   contextViOpen: boolean;
   contextLoading: boolean;
@@ -56,6 +57,7 @@ const EXPLORE_TYPES = new Set<FeedPost['type']>([
 const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
   post,
   word,
+  starred,
   spoilerOpen,
   contextViOpen,
   contextLoading,
@@ -191,6 +193,7 @@ const FeedPostCardComponent: React.FC<FeedPostCardProps> = ({
         isSpeakingThis={isSpeakingThis}
         ratingStatus={ratingStatus}
         isRatingBusy={isRatingBusy}
+        starred={starred}
         canRevealExampleAudio={!hideClues}
         onPlayAudio={onPlayAudio}
         onToggleRate={onToggleRate}

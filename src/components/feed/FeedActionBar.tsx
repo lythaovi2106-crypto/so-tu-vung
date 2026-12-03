@@ -11,6 +11,7 @@ interface FeedActionBarProps {
   isSpeakingThis: boolean;
   ratingStatus: PostRatingStatus;
   isRatingBusy: boolean;
+  starred: boolean;
   canRevealExampleAudio: boolean;
   onPlayAudio: (post: FeedPost, target: 'word' | 'example', rate: 0.8 | 1.0) => void;
   onToggleRate: (postId: string) => void;
@@ -28,6 +29,7 @@ export const FeedActionBar: React.FC<FeedActionBarProps> = ({
   isSpeakingThis,
   ratingStatus,
   isRatingBusy,
+  starred,
   canRevealExampleAudio,
   onPlayAudio,
   onToggleRate,
@@ -86,15 +88,15 @@ export const FeedActionBar: React.FC<FeedActionBarProps> = ({
         {/* 2. Ghim */}
         <button
           type="button"
-          className={`feed-act-btn ${word.starred ? 'is-starred' : ''}`}
+          className={`feed-act-btn ${starred ? 'is-starred' : ''}`}
           onClick={() => onToggleStar(word)}
-          aria-pressed={word.starred}
-          title={word.starred ? 'Bỏ ghim từ quan trọng' : 'Ghim từ quan trọng'}
+          aria-pressed={starred}
+          title={starred ? 'Bỏ ghim từ quan trọng' : 'Ghim từ quan trọng'}
         >
           <span className="feed-act-ic" aria-hidden="true">
-            {word.starred ? '★' : '☆'}
+            {starred ? '★' : '☆'}
           </span>
-          <span className="feed-act-lbl">{word.starred ? 'Đã ghim' : 'Ghim'}</span>
+          <span className="feed-act-lbl">{starred ? 'Đã ghim' : 'Ghim'}</span>
         </button>
 
         {/* 3. Đã nhớ (FSRS Rating 3 - Good) */}

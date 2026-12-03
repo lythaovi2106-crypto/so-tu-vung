@@ -13,7 +13,7 @@ import { type PostRatingStatus } from '../components/feed/FeedActionBar';
 import { FeedHeader } from '../components/feed/FeedHeader';
 import { FeedPostCard } from '../components/feed/FeedPostCard';
 import { checkFillBlankAnswer } from '../components/feed/FeedQuizFormats';
-import { aiContextPack, aiOn } from '../core/ai';
+import { aiContextPack } from '../core/ai';
 import {
   FeedState,
   countAvailableSessionPosts,
@@ -25,8 +25,8 @@ import {
   loadSample,
   openWord,
   persistWord,
+  subscribeStore,
   toast,
-  useStoreTick,
   wordsInDeck,
 } from '../core/store';
 import type {
@@ -41,8 +41,6 @@ const BATCH_SIZE = 6;
 const FEED_DECK_KEY = 'stv_feed_active_deck';
 
 export const NewsfeedView: React.FC = () => {
-  useStoreTick();
-
   /* 1. Main State */
   const [navMode, setNavMode] = useState<FeedNavMode>('foryou');
   const [filter, setFilter] = useState<FeedFilter>('all');
@@ -53,6 +51,8 @@ export const NewsfeedView: React.FC = () => {
       return 'all';
     }
   });
+  const [totalWords, setTotalWords] = useState(() => S.words.size);
+  const [profileCollectionsRevision, setProfileCollectionsRevision] = useState(0);
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [exhausted, setExhausted] = useState(false);
   const [sessionReviewed, setSessionReviewed] = useState(
@@ -106,11 +106,13 @@ export const NewsfeedView: React.FC = () => {
   const [feedbackBanner, setFeedbackBanner] = useState<Record<string, string>>(
     {},
   );
+  const [starredOverrides, setStarredOverrides] = useState<
+    Record<string, boolean>
+  >({});
 
   /* 3. Refs */
   const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const prevWordCountRef = useRef<number>(S.words.size);
-  const autoGenAttemptedRef = useRef<Set<string>>(new Set());
+  const prevWordCountRef = useRef(totalWords);
   const loadingContextRef = useRef<Set<string>>(new Set());
   const loadingMoreRef = useRef(false);
   const mountedRef = useRef(true);
@@ -125,19 +127,74 @@ export const NewsfeedView: React.FC = () => {
   fillSubmittedRef.current = fillSubmitted;
   mistakeAnswersRef.current = mistakeAnswers;
 
+  useEffect(() => {
+    let previousWordCount = totalWords;
+    if (S.words.size !== previousWordCount) {
+      previousWordCount = S.words.size;
+      setTotalWords(previousWordCount);
+    }
+    let previousCollections = JSON.stringify([
+      (S.profile.decks || []).map(deck => [
+        deck.id,
+        deck.name,
+        deck.icon,
+        deck.folder,
+      ]),
+      (S.profile.folders || []).map(folder => [
+        folder.id,
+        folder.name,
+        folder.icon,
+      ]),
+    ]);
+
+    return subscribeStore(() => {
+      const nextWordCount = S.words.size;
+      if (nextWordCount !== previousWordCount) {
+        previousWordCount = nextWordCount;
+        setTotalWords(nextWordCount);
+      }
+
+      const nextCollections = JSON.stringify([
+        (S.profile.decks || []).map(deck => [
+          deck.id,
+          deck.name,
+          deck.icon,
+          deck.folder,
+        ]),
+        (S.profile.folders || []).map(folder => [
+          folder.id,
+          folder.name,
+          folder.icon,
+        ]),
+      ]);
+      if (nextCollections !== previousCollections) {
+        previousCollections = nextCollections;
+        setProfileCollectionsRevision(revision => revision + 1);
+      }
+    });
+  }, []);
+
   /* 3.1 Danh sách tất cả các thư mục & bộ từ hiện có trong sổ */
-  const availableDecks = useMemo(() => {
-    const counts = new Map<string, number>();
+  const wordCountsByDeck = useMemo(() => {
+    const all = new Map<string, number>();
+    const active = new Map<string, number>();
     for (const w of S.words.values()) {
       const dId = w.deck || 'Chung';
-      counts.set(dId, (counts.get(dId) || 0) + 1);
+      all.set(dId, (all.get(dId) || 0) + 1);
+      if (!w.suspended) active.set(dId, (active.get(dId) || 0) + 1);
     }
+    return { all, active };
+  }, [totalWords]);
 
+  const availableDecks = useMemo(() => {
     const list: { id: string; name: string; count: number }[] = [];
 
     if (selectedDeckId && selectedDeckId.startsWith('m:')) {
       const ids = selectedDeckId.slice(2).split(',').filter(Boolean);
-      const multiCount = wordsInDeck(selectedDeckId).length;
+      const multiCount = ids.reduce(
+        (count, id) => count + (wordCountsByDeck.active.get(id) || 0),
+        0,
+      );
       list.push({
         id: selectedDeckId,
         name: `📦 ${ids.length} bộ đã chọn`,
@@ -145,9 +202,19 @@ export const NewsfeedView: React.FC = () => {
       });
     }
 
+    const activeFolderCounts = new Map<string, number>();
+    for (const deck of S.profile.decks || []) {
+      if (!deck.folder) continue;
+      activeFolderCounts.set(
+        deck.folder,
+        (activeFolderCounts.get(deck.folder) || 0) +
+          (wordCountsByDeck.active.get(deck.id) || 0),
+      );
+    }
+
     for (const f of S.profile.folders || []) {
       const folderScope = 'f:' + f.id;
-      const folderCount = wordsInDeck(folderScope).length;
+      const folderCount = activeFolderCounts.get(f.id) || 0;
       if (folderCount > 0 || selectedDeckId === folderScope) {
         list.push({
           id: folderScope,
@@ -157,6 +224,7 @@ export const NewsfeedView: React.FC = () => {
       }
     }
 
+    const counts = new Map(wordCountsByDeck.all);
     for (const d of S.profile.decks || []) {
       const count = counts.get(d.id) || 0;
       if (count > 0 || d.id === selectedDeckId) {
@@ -178,13 +246,7 @@ export const NewsfeedView: React.FC = () => {
     }
 
     return list;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    S.words.size,
-    S.profile.decks.length,
-    S.profile.folders.length,
-    selectedDeckId,
-  ]);
+  }, [wordCountsByDeck, profileCollectionsRevision, selectedDeckId]);
 
   const handleSelectDeck = useCallback(
     (nextDeckId: string, announce = false) => {
@@ -238,7 +300,6 @@ export const NewsfeedView: React.FC = () => {
       activeAudioPostIdRef.current = null;
       setActiveAudioPostId(null);
       setPopover(null);
-      autoGenAttemptedRef.current.clear();
       loadingContextRef.current.clear();
       loadingMoreRef.current = false;
 
@@ -297,8 +358,7 @@ export const NewsfeedView: React.FC = () => {
     resetAndGenerate(filter, navMode, selectedDeckId);
   }, [filter, navMode, selectedDeckId, resetAndGenerate]);
 
-  /* 6. React to Vocabulary Store Changes */
-  const totalWords = S.words.size;
+  /* 6. React only to vocabulary inventory changes */
   useEffect(() => {
     const previousCount = prevWordCountRef.current;
     prevWordCountRef.current = totalWords;
@@ -378,8 +438,7 @@ export const NewsfeedView: React.FC = () => {
   /* 10. Available Session Count */
   const availableCount = useMemo(
     () => countAvailableSessionPosts(filter, navMode, selectedDeckId),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filter, navMode, selectedDeckId, totalWords, posts.length, sessionReviewed],
+    [filter, navMode, selectedDeckId, totalWords],
   );
 
   /* 11. Popover & Audio Handlers */
@@ -443,6 +502,10 @@ export const NewsfeedView: React.FC = () => {
   const handleToggleStar = useCallback((word: WordItem) => {
     const nextStarred = !word.starred;
     const updated: WordItem = { ...word, starred: nextStarred };
+    setStarredOverrides(previous => ({
+      ...previous,
+      [word.id]: nextStarred,
+    }));
     persistWord(updated);
     toast(
       nextStarred ? `Đã ghim ★ “${word.word}”.` : `Đã bỏ ghim “${word.word}”.`,
@@ -544,7 +607,7 @@ export const NewsfeedView: React.FC = () => {
 
   /* 14. AI Context Generation & Persistence */
   const handleRegenerateContext = useCallback(
-    async (post: FeedPost, word: WordItem, silent = false) => {
+    async (post: FeedPost, word: WordItem) => {
       if (loadingContextRef.current.has(post.postId)) return;
       loadingContextRef.current.add(post.postId);
 
@@ -611,9 +674,7 @@ export const NewsfeedView: React.FC = () => {
           }),
         );
 
-        if (!silent) {
-          toast(`Đã tạo ngữ cảnh mới cho “${word.word}”.`, 'ok');
-        }
+        toast(`Đã tạo ngữ cảnh mới cho “${word.word}”.`, 'ok');
       } catch (error: unknown) {
         if (!mountedRef.current) return;
         const message =
@@ -637,27 +698,7 @@ export const NewsfeedView: React.FC = () => {
     [],
   );
 
-  /* 15. Sequential Auto-Generate Context Story */
-  useEffect(() => {
-    if (!aiOn()) return;
-    if (loadingContextRef.current.size > 0) return;
-
-    const pendingPost = posts.find(
-      post =>
-        post.type === 'micro_context' &&
-        post.microContext?.source !== 'ai' &&
-        !autoGenAttemptedRef.current.has(post.postId),
-    );
-    if (!pendingPost) return;
-
-    const word = S.words.get(pendingPost.wordId);
-    if (!word) return;
-
-    autoGenAttemptedRef.current.add(pendingPost.postId);
-    void handleRegenerateContext(pendingPost, word, true);
-  }, [posts, contextLoading, handleRegenerateContext]);
-
-  /* 16. UI Toggles & Refresh */
+  /* 15. UI Toggles & Refresh */
   const handleToggleSpoiler = useCallback((postId: string) => {
     setRevealedSpoilers(previous => ({
       ...previous,
@@ -769,7 +810,7 @@ export const NewsfeedView: React.FC = () => {
       />
 
       {/* Thanh chọn Bộ từ / Thư mục đẩy thẳng lên Newsfeed */}
-      {S.words.size > 0 && (
+      {totalWords > 0 && (
         <section
           className="card"
           style={{
@@ -809,7 +850,7 @@ export const NewsfeedView: React.FC = () => {
               }}
             >
               <option value="all">
-                🌐 Tất cả bộ từ ({S.words.size} từ)
+                🌐 Tất cả bộ từ ({totalWords} từ)
               </option>
               {availableDecks.map(d => (
                 <option key={d.id} value={d.id}>
@@ -851,7 +892,7 @@ export const NewsfeedView: React.FC = () => {
         </section>
       )}
 
-      {!S.words.size ? (
+      {!totalWords ? (
         <section className="card empty">
           <h3>Chưa có từ vựng nào trong sổ</h3>
           <p className="small muted" style={{ maxWidth: 460 }}>
@@ -913,6 +954,7 @@ export const NewsfeedView: React.FC = () => {
                 key={post.postId}
                 post={post}
                 word={word}
+                starred={starredOverrides[post.wordId] ?? word.starred}
                 spoilerOpen={Boolean(revealedSpoilers[post.postId])}
                 contextViOpen={Boolean(contextViOpen[post.postId])}
                 contextLoading={Boolean(contextLoading[post.postId])}

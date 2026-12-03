@@ -23,14 +23,15 @@ button:active:not(:disabled), a:active, [role="button"]:active, [data-act]:activ
     padding-top: 8px;
     padding-bottom: 8px;
   }
+  .feed-page .feed-act-btn {
+    min-height: 44px;
+  }
+  .feed-page .feed-mini-pill {
+    min-height: 38px;
+  }
 }
 
 /* GPU & Scroll Optimization */
-.feed-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 260px;
-}
-
 .deck-grid .dcard {
   content-visibility: auto;
   contain-intrinsic-size: auto 260px;
@@ -341,7 +342,7 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   position: sticky;
   top: 0;
   z-index: 20;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  background: var(--bg);
   padding: 10px 0 12px;
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -479,6 +480,20 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent-2);
+}
+
+.feed-page button,
+.feed-page a,
+.feed-page [role="button"],
+.feed-page [data-act],
+.feed-page [data-gact] {
+  touch-action: manipulation;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.feed-page button:disabled {
+  cursor: default;
 }
 
 /* Stream & Social Card Shell */
@@ -1356,6 +1371,7 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   display: flex;
   align-items: center;
   gap: 6px;
+  touch-action: manipulation;
 }
 
 .feed-listen-group {
@@ -1549,6 +1565,26 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   }
   .feed-card {
     padding: 14px;
+  }
+}
+
+@media (hover: none) {
+  .feed-page .feed-card:hover {
+    border-color: var(--line);
+  }
+
+  .feed-page button:active:not(:disabled),
+  .feed-page a:active,
+  .feed-page [role="button"]:active,
+  .feed-page [data-act]:active,
+  .feed-page [data-gact]:active {
+    transform: none;
+    opacity: 1;
+  }
+
+  .feed-page .feed-choice-btn:hover:not(:disabled) {
+    border-color: var(--line);
+    background: var(--surface-2);
   }
 }
 
