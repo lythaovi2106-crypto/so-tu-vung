@@ -49,9 +49,48 @@ interface GameSession {
 let G: GameSession | null = null;
 let GAME_FILTER = 'all';
 
+function grammarExercises(w: WordItem): WordItem['exercises'] {
+  if (w.exercises?.length) return w.exercises;
+  const generated: WordItem['exercises'] = [];
+  for (const form of w.form || []) {
+    if (!form.label || !form.formula) continue;
+    generated.push({
+      kind: 'cloze',
+      q: `Công thức ${form.label} của ${w.word || w.topic} là gì?`,
+      options: [],
+      answer: form.formula,
+      accept: [],
+      explain: w.explain || '',
+    });
+  }
+  for (const use of w.uses || []) {
+    if (!use.when || !use.example) continue;
+    generated.push({
+      kind: 'cloze',
+      q: `Khi nào dùng ${w.word || w.topic}? Ví dụ: ${use.example}`,
+      options: [],
+      answer: use.when,
+      accept: [],
+      explain: use.example_vi || '',
+    });
+  }
+  for (const mistake of w.mistakes || []) {
+    if (!mistake.wrong || !mistake.right) continue;
+    generated.push({
+      kind: 'fix',
+      q: `Sửa lỗi: ${mistake.wrong}`,
+      options: [],
+      answer: mistake.right,
+      accept: [],
+      explain: mistake.why || '',
+    });
+  }
+  return generated;
+}
+
 export function gamePool(kind = 'word', filter = 'all'): WordItem[] {
   let ws = wordsInDeck();
-  if (kind === 'grammar') ws = ws.filter(w => ['grammar', 'gcard'].includes(typeOf(w)) && (w.exercises || []).length);
+  if (kind === 'grammar') ws = ws.filter(w => ['grammar', 'gcard'].includes(typeOf(w)) && grammarExercises(w).length);
   else {
     ws = ws.filter(w => isLexical(w));
     if (kind === 'single') ws = ws.filter(w => typeOf(w) === 'word' && /^[a-z' -]{2,18}$/i.test(w.word));
@@ -1281,14 +1320,16 @@ function runColloc(body: HTMLElement): void {
 function runGram(body: HTMLElement): void {
   if (!G) return;
   const gws = shuffle(gamePool('grammar', G.filter));
+  const exerciseMap = new Map(gws.map(w => [w, grammarExercises(w)]));
   const qs: { w: WordItem; ex: WordItem['exercises'][number] }[] = [];
   let round = 0;
   const target = Math.max(1, G.limit || 10);
-  while (qs.length < target && gws.some(w => w.exercises.length > round)) {
+  while (qs.length < target && [...exerciseMap.values()].some(exercises => exercises.length > round)) {
     for (const w of gws) {
       if (qs.length >= target) break;
-      const ex = w.exercises[(round + (w.asp?.gexi || 0)) % w.exercises.length];
-      if (round < w.exercises.length) qs.push({ w, ex });
+      const exercises = exerciseMap.get(w) || [];
+      const ex = exercises[(round + (w.asp?.gexi || 0)) % exercises.length];
+      if (round < exercises.length) qs.push({ w, ex });
     }
     round++;
   }

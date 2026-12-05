@@ -1439,6 +1439,7 @@ export function openGrammarCreator(prefill: { topic?: string; text?: string } = 
       <textarea id="gc-result" rows="6" placeholder='{ "topic": "...", "cards": [ ... ] }'></textarea>
       <div class="row" style="justify-content:flex-end"><button class="btn primary" id="gc-parse">Xem trước</button></div>
     </div>
+    <p id="gc-progress" class="small muted" role="status" aria-live="polite"></p>
     <div id="gc-out"></div>`);
 
   const val = () => ({
@@ -1491,18 +1492,37 @@ export function openGrammarCreator(prefill: { topic?: string; text?: string } = 
     }
     const b = $<HTMLButtonElement>('#gc-go', m)!;
     b.disabled = true;
-    b.innerHTML = '<span class="spin"></span> AI đang đọc và tách thẻ…';
+    const progress = $('#gc-progress', m)!;
+    progress.textContent = `⏳ Đang tạo 0/${v.n} thẻ...`;
     try {
-      preview(await aiGrammarTopic(v));
+      const result = await aiGrammarTopic({
+        ...v,
+        onProgress: (partial, completed, total) => {
+          progress.textContent = `⏳ Đang tạo ${completed}/${total} thẻ...`;
+          preview(partial);
+        },
+      });
+      preview(result);
+      progress.textContent = `✓ Đã tạo ${result.cards.length}/${v.n} thẻ.`;
     } catch (err: any) {
       if (!err?.code) toast('AI trả về chưa đúng mẫu, bấm thử lại nhé.', 'err');
+    } finally {
+      b.disabled = false;
+      b.textContent = '✨ Tách lại';
     }
-    b.disabled = false;
-    b.textContent = '✨ Tách lại';
   });
 
+  let previewResult: ReturnType<typeof normGrammarResult> | null = null;
   function preview(res: ReturnType<typeof normGrammarResult>) {
     const out = $('#gc-out', m)!;
+    const selectedCards = new Map<string, boolean>();
+    if (previewResult) {
+      $$<HTMLInputElement>('.gc-c', out).forEach(input => {
+        const card = previewResult!.cards[+input.value];
+        if (card) selectedCards.set(card.q, input.checked);
+      });
+    }
+    previewResult = res;
     const byKind = GK_ORDER.map(
       k => [k, res.cards.map((c: any, i: number) => ({ c, i })).filter((x: { c: any; i: number }) => x.c.gkind === k)] as const,
     ).filter(([, arr]) => arr.length);
@@ -1515,7 +1535,7 @@ export function openGrammarCreator(prefill: { topic?: string; text?: string } = 
             `<div class="stack" style="gap:6px"><b class="small">${GK[k].ic} ${GK[k].l} (${arr.length})</b>${arr
               .map(
                 ({ c, i }: { c: any; i: number }) =>
-                  `<label class="inbox-item"><input type="checkbox" class="gc-c" value="${i}" checked><div style="flex:1;min-width:0"><div>${esc(c.q)}</div><div class="ctx">→ ${esc(c.a)}</div></div></label>`,
+                  `<label class="inbox-item"><input type="checkbox" class="gc-c" value="${i}" ${selectedCards.get(c.q) !== false ? 'checked' : ''}><div style="flex:1;min-width:0"><div>${esc(c.q)}</div><div class="ctx">→ ${esc(c.a)}</div></div></label>`,
               )
               .join('')}</div>`,
         )
@@ -2076,17 +2096,15 @@ function mmRenderTeaching(): void {
     <div class="mm-teach-footer">
       <div class="mm-chat-prompts">${quickQuestions.map(question => `<button type="button" class="chip" data-chat-prompt="${esc(question)}" ${chatBusy ? 'disabled' : ''}>${esc(question)}</button>`).join('')}</div>
       <form class="mm-chat-compose" data-chat-form>
-        <textarea rows="2" data-chat-input aria-label="Câu hỏi cho Gia sư AI" placeholder="Hỏi bất kỳ điều gì về chủ điểm này…" ${chatBusy ? 'disabled' : ''}></textarea>
-        <button type="submit" class="btn sm primary" ${chatBusy ? 'disabled' : ''}>Gửi / Hỏi ✨</button>
+        <input type="text" data-chat-input aria-label="Câu hỏi cho Gia sư AI" placeholder="Hỏi về chủ điểm này…" autocomplete="off" ${chatBusy ? 'disabled' : ''}>
+        <button type="submit" class="btn sm primary" ${chatBusy ? 'disabled' : ''}>Gửi ✨</button>
       </form>
-      <section class="mm-chat-save">
+      <form class="mm-chat-save" data-ai-save-form>
         <label for="mm-ai-save-target">Lưu vào:</label>
         <select id="mm-ai-save-target" data-ai-save-target aria-label="Chọn bộ lưu từ từ Gia sư AI">${aiDeckOptions}</select>
-        <form class="mm-chat-save-form" data-ai-save-form>
-          <input type="text" data-ai-save-term value="${esc(savedTerm)}" maxlength="80" placeholder="Từ/cụm từ cần lưu…" aria-label="Từ hoặc cụm từ cần lưu">
-          <button type="submit" class="btn sm">＋ Lưu từ / cụm từ mới</button>
-        </form>
-      </section>
+        <input type="text" data-ai-save-term value="${esc(savedTerm)}" maxlength="80" placeholder="Từ/cụm từ cần lưu…" aria-label="Từ hoặc cụm từ cần lưu">
+        <button type="submit" class="btn sm">＋ Lưu</button>
+      </form>
     </div>`;
   if (chatMessages.length) {
     const scrollContent = panel.querySelector<HTMLElement>('.mm-teach-content');
@@ -2367,7 +2385,7 @@ function mmChatSubmit(event: Event): void {
   const form = (event.target as Element).closest<HTMLFormElement>('[data-chat-form]');
   if (!form) return;
   event.preventDefault();
-  const input = form.querySelector<HTMLTextAreaElement>('[data-chat-input]');
+  const input = form.querySelector<HTMLInputElement>('[data-chat-input]');
   const question = input?.value.trim() || '';
   if (!question) return;
   if (input) input.value = '';
@@ -2380,7 +2398,7 @@ function mmChatKeydown(event: Event): void {
   if (
     keyboard.key !== 'Enter' ||
     keyboard.shiftKey ||
-    !input.matches('textarea[data-chat-input]')
+    !input.matches('input[data-chat-input]')
   ) {
     return;
   }
@@ -2699,6 +2717,11 @@ function mmNodeClick(id: string): void {
   MM.teachingNodeId = id;
   MM.teachingError = '';
   mmRenderTeaching();
+  if (!MM.teachingCollapsed) {
+    requestAnimationFrame(() => {
+      MM?.el.querySelector<HTMLInputElement>('[data-chat-input]')?.focus();
+    });
+  }
 }
 
 function mmTool(e: Event): void {

@@ -21,7 +21,6 @@ import type { ContextPack, DeckItem, WordItem } from './types';
 import {
   norm,
   now,
-  parseJSON,
   phraseCore,
   sanitizeSvg,
   shortVi,
@@ -49,12 +48,48 @@ interface AIRequestOptions {
   tier?: string;
   signal?: AbortSignal;
   onText?: (text: string) => void;
+  generationConfig?: {
+    responseMimeType?: string;
+    temperature?: number;
+    maxOutputTokens?: number;
+  };
 }
 
 const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 const DEFAULT_ANTHROPIC_MODEL = 'claude-haiku-4-5';
 
 const MAX_PROMPT_LENGTH = 30000;
+const AI_CACHE_PREFIX = 'sotuvung:ai-cache:v1:';
+
+function aiCacheKey(kind: string, input: string): string {
+  let hash = 2166136261;
+  const source = `${kind}:${input}`;
+  for (let index = 0; index < source.length; index++) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return AI_CACHE_PREFIX + kind + ':' + (hash >>> 0).toString(36);
+}
+
+function readAICache<T>(kind: string, input: string): T | undefined {
+  try {
+    const value = localStorage.getItem(aiCacheKey(kind, input));
+    return value ? JSON.parse(value) as T : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeAICache(kind: string, input: string, value: unknown): void {
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized.length <= 100000) {
+      localStorage.setItem(aiCacheKey(kind, input), serialized);
+    }
+  } catch {
+    // Caching is optional; quota and privacy-mode failures should not block AI.
+  }
+}
 
 export const aiOn = (): boolean => {
   const config = AICFG();
@@ -112,7 +147,95 @@ function parseAIJson<T = any>(text: string): T {
     throw new Error('AI trả về nội dung trống.');
   }
 
-  return parseJSON<T>(raw);
+  const start = Math.min(
+    ...[raw.indexOf('{'), raw.indexOf('[')].filter(index => index >= 0),
+  );
+  if (!Number.isFinite(start)) throw new Error('AI chưa trả về JSON hợp lệ.');
+  const candidate = extractJsonContainer(raw, start);
+  const repaired = stripTrailingJsonCommas(candidate);
+  try {
+    return JSON.parse(repaired) as T;
+  } catch (error) {
+    if (repaired.startsWith('[')) {
+      const recovered = extractJsonObjects(repaired);
+      if (recovered.length) return recovered as T;
+    }
+    throw error;
+  }
+}
+
+function extractJsonContainer(text: string, start: number): string {
+  const stack: string[] = [];
+  let quoted = false;
+  let escaped = false;
+  let end = text.length;
+
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quoted = false;
+      continue;
+    }
+    if (char === '"') {
+      quoted = true;
+      continue;
+    }
+    if (char === '{' || char === '[') stack.push(char === '{' ? '}' : ']');
+    else if (char === '}' || char === ']') {
+      if (stack.pop() !== char) break;
+      if (!stack.length) {
+        end = index + 1;
+        return text.slice(start, end);
+      }
+    }
+  }
+
+  return text.slice(start, end) + (quoted ? '"' : '') + stack.reverse().join('');
+}
+
+function stripTrailingJsonCommas(text: string): string {
+  let output = '';
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (quoted) {
+      output += char;
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quoted = false;
+      continue;
+    }
+    if (char === '"') {
+      quoted = true;
+      output += char;
+    } else if (char === ',') {
+      let next = index + 1;
+      while (/\s/.test(text[next] || '')) next++;
+      if (text[next] !== '}' && text[next] !== ']') output += char;
+    } else {
+      output += char;
+    }
+  }
+  return output;
+}
+
+function extractJsonObjects(text: string): unknown[] {
+  const values: unknown[] = [];
+  for (let index = 1; index < text.length; index++) {
+    if (text[index] !== '{') continue;
+    const objectText = extractJsonContainer(text, index);
+    try {
+      values.push(JSON.parse(stripTrailingJsonCommas(objectText)));
+      index += objectText.length - 1;
+    } catch {
+      const close = objectText.lastIndexOf('}');
+      if (close > 0) index += close;
+    }
+  }
+  return values;
 }
 
 function providerErrorMessage(status: number, message: string): AIError {
@@ -159,6 +282,7 @@ export async function providerSample(
   opts: {
     signal?: AbortSignal;
     onText?: (text: string) => void;
+    generationConfig?: AIRequestOptions['generationConfig'];
   } = {},
 ): Promise<AIResponse> {
   const config = AICFG();
@@ -207,8 +331,11 @@ export async function providerSample(
               },
             ],
             generationConfig: {
-              temperature: 0.5,
-              maxOutputTokens: 8192,
+              temperature: opts.generationConfig?.temperature ?? 0.5,
+              maxOutputTokens: opts.generationConfig?.maxOutputTokens ?? 8192,
+              ...(opts.generationConfig?.responseMimeType
+                ? { responseMimeType: opts.generationConfig.responseMimeType }
+                : {}),
             },
           }),
         },
@@ -405,6 +532,7 @@ export async function askAI(
       cache: false,
       signal: opts.signal,
       onText: opts.onText,
+      generationConfig: opts.generationConfig,
     });
   } catch (error: any) {
     const code = error?.code || 'provider_error';
@@ -462,11 +590,14 @@ Trả lời bằng tiếng Việt, tối đa 130 từ, theo đúng ba mục:
 3. Mẹo phân biệt hoặc bẫy thường gặp; nếu không có bẫy cụ thể thì nói rõ điều cần chú ý.
 Không bịa quy tắc, dữ kiện, ví dụ hoặc nghĩa không có căn cứ.`;
 
+  const cached = readAICache<string>('grammar-explain', prompt);
+  if (cached) return cached;
   const response = await askAI(prompt, { tier: 'fast' });
   const explanation = response.text.trim();
   if (!explanation) {
     throw makeAIError('empty_response', 'AI chưa trả về phần giảng giải.');
   }
+  writeAICache('grammar-explain', prompt, explanation);
   return explanation;
 }
 
@@ -1055,6 +1186,15 @@ Rules:
 - Do not mark a sentence wrong just because another version sounds more natural.
 - Keep corrections minimal.`;
 
+  const cached = readAICache<{
+    score: number;
+    uses_word: boolean;
+    corrected: string;
+    better: string;
+    feedback: string;
+  }>('grammar-grade', prompt);
+  if (cached) return cached;
+
   const result = await askAI(prompt, { tier: 'quick' });
   const data = parseAIJson<any>(result.text);
 
@@ -1062,13 +1202,15 @@ Rules:
     throw new Error('Kết quả chấm câu không hợp lệ.');
   }
 
-  return {
+  const grade = {
     score: Math.max(0, Math.min(10, Number(data.score) || 0)),
     uses_word: Boolean(data.uses_word),
     corrected: cleanString(data.corrected, 1500),
     better: cleanString(data.better, 1500),
     feedback: cleanString(data.feedback, 1500),
   };
+  writeAICache('grammar-grade', prompt, grade);
+  return grade;
 }
 
 export async function aiComposition(words: WordItem[], text: string) {
@@ -1286,6 +1428,43 @@ YÊU CẦU:
 - Không tự tạo quy tắc ngữ pháp không có thật.`;
 }
 
+export const BATCH_CARD_SIZE = 6;
+
+function buildGrammarBatchPrompt(
+  opts: { topic?: string; text?: string; level?: string },
+  cardCount: number,
+  includeDetails: boolean,
+): string {
+  const topic = cleanString(opts.topic, 300) || '(xác định từ tài liệu)';
+  const topicJson = JSON.stringify(topic);
+  return `Bạn là giáo viên ngữ pháp tiếng Anh cho người Việt.
+Chủ điểm: ${topic}
+Trình độ: ${cleanString(opts.level, 20) || 'B1'}
+${opts.text ? `Tài liệu tham khảo:\n${String(opts.text).slice(0, 12000)}\n` : ''}
+Tạo đúng ${cardCount} thẻ nhỏ, không lặp ý. Mỗi thẻ kiểm tra một điểm chính; câu trả lời cốt lõi dưới 15 từ, tối đa 1 ví dụ tiếng Anh kèm dịch và 1 lỗi phổ biến trong giải thích nếu phù hợp. Tránh văn dài. Tạo câu hỏi bài tập offline trực tiếp từ quy tắc, không cần gọi AI khi làm bài.
+Chỉ trả về JSON hợp lệ, không Markdown, theo mẫu:
+{
+  "topic": ${topicJson},
+  "topic_vi": "Tên tiếng Việt",
+  "level": "A1|A2|B1|B2|C1",
+  "summary": "Bản chất trong một câu ngắn",
+  "cards": [
+    {
+      "gkind": "concept|form|use|contrast|error|cloze",
+      "q": "Câu hỏi ngắn",
+      "a": "Đáp án ngắn",
+      "explain": "Giải thích ngắn",
+      "examples": [{"en": "One natural example", "vi": "Bản dịch"}],
+      "exercises": [{"kind": "mcq|cloze|fix|transform", "q": "Câu hỏi", "options": [], "answer": "Đáp án", "accept": [], "explain": "Giải thích"}]
+    }
+  ]${includeDetails ? `,
+  "overview": {"word": ${topicJson}, "vi": "Mục đích sử dụng", "core": "Tóm tắt dưới 15 từ", "form": [], "uses": [], "signals": [], "contrast": [], "mistakes": [], "example": "Một ví dụ chuẩn", "example_vi": "Bản dịch", "exercises": []},
+  "mindmap": {"text": ${topicJson}, "children": [{"text": "Bản chất", "children": [{"text": "Ý chính"}]}]},
+  "vocab": []` : ''}
+}
+Yêu cầu: ${includeDetails ? 'thêm 8 bài tập overview ngắn, trộn trắc nghiệm/điền từ/sửa lỗi/chuyển đổi; ' : ''}mỗi thẻ có tối đa 2 bài tập; tạo dữ liệu súc tích, không bịa quy tắc.`;
+}
+
 function normalizeExercise(exercise: any): any | null {
   if (!isRecord(exercise)) return null;
 
@@ -1393,12 +1572,74 @@ export async function aiGrammarTopic(opts: {
   text?: string;
   level?: string;
   n?: number;
+  onProgress?: (
+    result: ReturnType<typeof normGrammarResult>,
+    completedCards: number,
+    totalCards: number,
+  ) => void;
 }) {
-  const result = await askAI(buildGrammarPrompt(opts), {
-    tier: 'default',
+  const totalCards = Math.max(5, Math.min(40, Math.floor(Number(opts.n) || 14)));
+  const source = JSON.stringify({
+    topic: cleanString(opts.topic, 300),
+    text: String(opts.text || '').slice(0, 12000),
+    level: cleanString(opts.level, 20) || 'B1',
+    totalCards,
   });
+  const cached = readAICache<ReturnType<typeof normGrammarResult>>('grammar-topic', source);
+  if (cached) {
+    opts.onProgress?.(cached, cached.cards.length, totalCards);
+    return cached;
+  }
 
-  return normGrammarResult(parseAIJson(result.text));
+  const chunkCounts: number[] = [];
+  for (let remaining = totalCards; remaining > 0; remaining -= BATCH_CARD_SIZE) {
+    chunkCounts.push(Math.min(BATCH_CARD_SIZE, remaining));
+  }
+  const chunks: Array<Record<string, any> | undefined> = new Array(chunkCounts.length);
+  let completedCards = 0;
+  let firstError: unknown;
+
+  for (let start = 0; start < chunkCounts.length; start += 2) {
+    const batch = chunkCounts.slice(start, start + 2).map(async (cardCount, offset) => {
+      const index = start + offset;
+      const prompt = buildGrammarBatchPrompt(opts, cardCount, index === 0);
+      const response = await askAI(prompt, {
+        tier: 'default',
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.4,
+          maxOutputTokens: 4096,
+        },
+      });
+      const data = parseAIJson<Record<string, any>>(response.text);
+      if (!isRecord(data) || !safeArray(data.cards).length) {
+        throw new Error('AI chưa tạo được thẻ ngữ pháp hợp lệ.');
+      }
+      if (!data.topic && opts.topic) data.topic = opts.topic;
+      chunks[index] = data;
+      completedCards += Math.min(cardCount, safeArray(data.cards).length);
+      const partialCards = chunks.flatMap(chunk => safeArray(chunk?.cards)).slice(0, totalCards);
+      const metadata = chunks[0] || chunks.find(Boolean) || data;
+      opts.onProgress?.(
+        normGrammarResult({ ...metadata, cards: partialCards }),
+        completedCards,
+        totalCards,
+      );
+    });
+    const settled = await Promise.allSettled(batch);
+    for (const result of settled) {
+      if (result.status === 'rejected' && !firstError) firstError = result.reason;
+    }
+  }
+
+  const cards = chunks.flatMap(chunk => safeArray(chunk?.cards)).slice(0, totalCards);
+  if (!cards.length) {
+    throw firstError || new Error('AI chưa tạo được thẻ ngữ pháp hợp lệ.');
+  }
+  const metadata = chunks[0] || chunks.find(Boolean) || {};
+  const result = normGrammarResult({ ...metadata, cards });
+  writeAICache('grammar-topic', source, result);
+  return result;
 }
 
 /* =========================================================
